@@ -4,17 +4,17 @@
 - **Settings for every round:** `output_config.effort: "max"`, `stream: true`, `max_tokens: 64000`. MiniMax accepted all three as asked, so nothing had to be lowered.
 - **Date:** 2026-12-04
 - **Prompt:** [`prompt.md`](prompt.md), sent word for word as one user message
-- **Game:** [`index.html`](index.html), byte-identical to the text of M4's round 4 reply. No human or other model edited the game code.
+- **Game:** [`index.html`](index.html), byte-identical to the text of M4's round 7 reply. No human or other model edited the game code. The only joining was in rounds 5–6, where M4's continuation was appended to its own cut-off text; round 7 then replaced the whole document.
 - **Raw output:** [`response.json`](response.json) holds every round's request settings, the user message and the full assistant message (all thinking and text blocks) rebuilt from the stream.
 
 ## Summary
 
 | | |
 |---|---|
-| Rounds | 4 (1 original + 3 fix rounds, one conversation) |
-| Total wall-clock time | 1,356.7 s (about 22.6 min) |
-| Total input tokens | 314,045 (1,217 uncached + 312,828 cache reads) |
-| Total output tokens | 175,758 (95,564 thinking) |
+| Rounds | 7 (1 original + 3 fix rounds, 1 creator-requested redesign, 1 continuation, 1 fix round), one conversation |
+| Total wall-clock time | 2,177.0 s (about 36.3 min), plus about 402 s for a dropped attempt (see round 5) |
+| Total input tokens | 997,518 (28,678 uncached + 968,840 cache reads) |
+| Total output tokens | 298,162 (150,283 thinking) |
 | Effort | max |
 
 ## Rounds
@@ -27,6 +27,9 @@ Each round resent the whole conversation so far: the prompt, every earlier assis
 | 2 | Fix: round 1 produced no HTML | 275.0 s | 27,024 + 37,772 | 43,407 (17,149) | `end_turn` |
 | 3 | Fix: audio unlock and title buttons | 173.5 s | 223 + 108,200 | 31,460 (4,695) | `end_turn` |
 | 4 | Fix: NaN audio exception | 219.7 s | 229 + 139,880 | 36,891 (9,720) | `end_turn` |
+| 5 | Creator feedback: readability and character pass | 512.7 s | 93 + 177,536 | 64,000 (42,391) | `max_tokens` |
+| 6 | Continue round 5's cut-off HTML | 121.8 s | 235 + 241,628 | 21,772 (9,721) | `end_turn` |
+| 7 | Fix: infinite loop freeze in Listener drawing | 185.8 s | 349 + 263,632 | 36,632 (2,607) | `end_turn` |
 
 ### Round 1: cut off while thinking
 M4 spent all 64,000 output tokens on thinking (about 221k characters of design notes) and hit `max_tokens` before writing any HTML.
@@ -41,10 +44,37 @@ M4 retried the audio unlock on later events, added a silent-buffer kick, and put
 - `Failed to execute 'linearRampToValueAtTime' on 'AudioParam': The provided float value is non-finite.` The note and exit hum volume was `Math.pow(1 - d / 215, 1.5)`. That gives NaN when a reachable note is more than 215 path-pixels away, and NaN passed the `v < 0.01` early return.
 
 ### Round 4: NaN fix
-M4 clamped the hum volume (`humVol`), guarded every AudioParam write against non-finite values, and made a few robustness tweaks to level generation. Retest: no errors or warnings in five desktop key-and-mouse sessions (about 20 s each), a 40-round phone session with joystick, ping, deaths and restarts, or the title and how-to flow.
+M4 clamped the hum volume (`humVol`), guarded every AudioParam write against non-finite values, and made a few robustness tweaks to level generation. Retest: no errors or warnings in five desktop sessions, a 40-round phone session, or the title and how-to flow.
+
+### Round 5: creator feedback, a readability and character pass
+After watching a 45-second demo of the round 4 build, the creator said they couldn't understand how the game works. They asked for real game characters instead of dots. The round 5 message ([full text in response.json](response.json)) listed what was wrong:
+- a ping looked like a black blob, not a cave;
+- the player was a few pixels;
+- notes and the exit were tiny ticks;
+- Listeners never read as danger;
+- the how-to was a wall of text.
+
+It asked for:
+- a hooded explorer sprite of about 12×16, always visible, with walk, creep, idle, ping, throw and caught animations;
+- eyeless, long-limbed Listener creature sprites;
+- walls as ink outlines with the floor left as paper;
+- pulsing note and exit icons, an edge arrow and a 1/3 note counter;
+- a guided first level instead of the text how-to.
+
+- **First attempt (not counted as a round):** the connection was reset mid-stream about 402 s in, while M4 was writing the HTML. It came back as HTTP 200 with no error event and no 402 or balance message, so it was a network drop. The request was resent unchanged.
+- **Second attempt:** completed, but hit `max_tokens` (42,391 thinking tokens) with the HTML cut off after 50.7 KB.
+
+### Round 6: continuation
+Fix message: quoted the last 300 characters and asked M4 to continue from exactly the next character. M4 returned the remaining 28 KB; the join point lined up exactly (`… * 1.` + `01) …`) and the joined document parsed. In testing, though, it froze: about 0.5 s after a tap on empty title space, the page's main thread sat at 100% in JavaScript forever. Pausing it in the debugger showed the same stack every time: `frame → render → drawListeners → dline`. `dline` is a Bresenham loop that exits only when it lands exactly on the end point, and the new Listener legs passed fractional end points (`Math.sin(p) * 1.5 * sp`, `lift * 0.5`), so it never exited.
+
+### Round 7: freeze fix
+M4 rounded the inputs and capped the drawing loops. Retest:
+- **Freeze:** the title-tap reproduction no longer hangs; script time stays flat.
+- **Console:** no errors or warnings in three desktop sessions (key-and-mouse play, about 20 s each), a 40-round phone session (joystick, ping, deaths, restarts) or the title and controls flow.
+- **Audio:** runs after the first tap.
 
 ## Browser check (final build)
 - Headless Chromium through Playwright, Pixel 7 emulation (412×839 CSS px, DPR 2.625) and 1280×720 desktop
 - Console: no errors or warnings. No network requests (the file has no external URLs).
 - Frame rate: about 60 fps in the headless browser (not a real mid-range Android device)
-- Phone screenshot of a ping at depth 1: [`screenshot.png`](screenshot.png)
+- Phone screenshot of the guided first level, with the new explorer character and a note: [`screenshot.png`](screenshot.png)
