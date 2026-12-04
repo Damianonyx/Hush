@@ -1,0 +1,50 @@
+# HUSH: build notes
+
+- **Model:** MiniMax-M4, called at `https://api.minimax.io/anthropic/v1/messages` (Anthropic-compatible API)
+- **Settings for every round:** `output_config.effort: "max"`, `stream: true`, `max_tokens: 64000`. MiniMax accepted all three as asked, so nothing had to be lowered.
+- **Date:** 2026-12-04
+- **Prompt:** [`prompt.md`](prompt.md), sent word for word as one user message
+- **Game:** [`index.html`](index.html), byte-identical to the text of M4's round 4 reply. No human or other model edited the game code.
+- **Raw output:** [`response.json`](response.json) holds every round's request settings, the user message and the full assistant message (all thinking and text blocks) rebuilt from the stream.
+
+## Summary
+
+| | |
+|---|---|
+| Rounds | 4 (1 original + 3 fix rounds, one conversation) |
+| Total wall-clock time | 1,356.7 s (about 22.6 min) |
+| Total input tokens | 314,045 (1,217 uncached + 312,828 cache reads) |
+| Total output tokens | 175,758 (95,564 thinking) |
+| Effort | max |
+
+## Rounds
+
+Each round resent the whole conversation so far: the prompt, every earlier assistant reply in full (thinking included) and every fix message.
+
+| Round | Why | Time | Input tokens (uncached + cache read) | Output tokens (thinking) | Stop reason |
+|---|---|---|---|---|---|
+| 1 | Original prompt | 688.5 s | 525 + 192 | 64,000 (64,000) | `max_tokens` |
+| 2 | Fix: round 1 produced no HTML | 275.0 s | 27,024 + 37,772 | 43,407 (17,149) | `end_turn` |
+| 3 | Fix: audio unlock and title buttons | 173.5 s | 223 + 108,200 | 31,460 (4,695) | `end_turn` |
+| 4 | Fix: NaN audio exception | 219.7 s | 229 + 139,880 | 36,891 (9,720) | `end_turn` |
+
+### Round 1: cut off while thinking
+M4 spent all 64,000 output tokens on thinking (about 221k characters of design notes) and hit `max_tokens` before writing any HTML.
+
+### Round 2: asked for the HTML
+Fix message: the reply hit max_tokens while still thinking and had no HTML. It asked for the complete document now, with brief planning. M4 returned a complete 61.6 KB HTML document. Headless test (Pixel 7 emulation): no JS errors, 60 fps. It also found two bugs:
+1. **Audio did not start on the first tap on a phone.** `AudioContext` was created in `pointerdown`, but Chrome only grants user activation for touch on touchend/pointerup. The first tap logged "The AudioContext was not allowed to start…" 9 times, and audio ran only from the second tap.
+2. **The title's BEGIN and HOW TO PLAY buttons went invisible** whenever the title ink wave washed over them (black on black).
+
+### Round 3: fixes for both
+M4 retried the audio unlock on later events, added a silent-buffer kick, and put paper-colored plates behind buttons, HUD text and on-screen controls. Retest: no audio warnings, the context runs after the first tap, and the buttons stay readable. A longer desktop play test then hit one intermittent uncaught exception:
+- `Failed to execute 'linearRampToValueAtTime' on 'AudioParam': The provided float value is non-finite.` The note and exit hum volume was `Math.pow(1 - d / 215, 1.5)`. That gives NaN when a reachable note is more than 215 path-pixels away, and NaN passed the `v < 0.01` early return.
+
+### Round 4: NaN fix
+M4 clamped the hum volume (`humVol`), guarded every AudioParam write against non-finite values, and made a few robustness tweaks to level generation. Retest: no errors or warnings in five desktop key-and-mouse sessions (about 20 s each), a 40-round phone session with joystick, ping, deaths and restarts, or the title and how-to flow.
+
+## Browser check (final build)
+- Headless Chromium through Playwright, Pixel 7 emulation (412×839 CSS px, DPR 2.625) and 1280×720 desktop
+- Console: no errors or warnings. No network requests (the file has no external URLs).
+- Frame rate: about 60 fps in the headless browser (not a real mid-range Android device)
+- Phone screenshot of a ping at depth 1: [`screenshot.png`](screenshot.png)

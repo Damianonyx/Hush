@@ -24,6 +24,8 @@ const rgb = (r, g, b) => LE ? ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0 : (
 const C_PAPER = rgb(PAPER[0], PAPER[1], PAPER[2]), C_INK = rgb(INK[0], INK[1], INK[2]);
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const WANDER = 0, RUSH = 1, SEARCH = 2;
+/* loudness of a soft hum heard from d path-pixels away; clamps so the base is never negative (NaN) */
+const humVol = d => d < BIG ? Math.pow(Math.max(0, 1 - d / 215), 1.5) : 0;
 function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
 
@@ -163,24 +165,27 @@ const AU = (() => {
   }
   function out(n, wet, pan) {
     let m = n;
-    if (pan && ac.createStereoPanner) { const p = ac.createStereoPanner(); p.pan.value = clamp(pan, -1, 1); m.connect(p); m = p; }
+    if (pan && isFinite(pan) && ac.createStereoPanner) { const p = ac.createStereoPanner(); p.pan.value = clamp(pan, -1, 1); m.connect(p); m = p; }
     m.connect(master);
     if (wet) { const s = ac.createGain(); s.gain.value = wet; m.connect(s); s.connect(revIn); }
   }
+  /* every AudioParam write is guarded: Web Audio throws on non-finite or non-positive ramp targets */
   function tone(type, f0, f1, t, a, d, peak, wet, pan, glide) {
+    if (!isFinite(t) || !isFinite(f0) || !isFinite(f1) || !(f0 > 0) || !(f1 > 0) || !(peak > 0) || !isFinite(a) || !isFinite(d)) return;
     const o = ac.createOscillator(), g = ac.createGain();
     o.type = type; o.frequency.setValueAtTime(f0, t); if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + (glide || d));
     g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(peak, t + a); g.gain.exponentialRampToValueAtTime(0.0001, t + a + d);
     o.connect(g); out(g, wet, pan); o.start(t); o.stop(t + a + d + 0.05);
   }
   function burst(t, a, d, peak, type, f0, f1, q, wet, pan) {
+    if (!isFinite(t) || !isFinite(f0) || !(f0 > 0) || !(peak > 0) || !isFinite(a) || !isFinite(d) || (f1 && (!isFinite(f1) || !(f1 > 0)))) return;
     const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
-    s.buffer = noiseBuf; f.type = type; f.frequency.setValueAtTime(f0, t); if (f1) f.frequency.exponentialRampToValueAtTime(f1, t + a + d); f.Q.value = q || 0.7;
+    s.buffer = noiseBuf; s.loop = true; f.type = type; f.frequency.setValueAtTime(f0, t); if (f1) f.frequency.exponentialRampToValueAtTime(f1, t + a + d); f.Q.value = q || 0.7;
     g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(peak, t + a); g.gain.exponentialRampToValueAtTime(0.0001, t + a + d);
     s.connect(f); f.connect(g); out(g, wet, pan); s.start(t, Math.random() * 1.5); s.stop(t + a + d + 0.05);
   }
   function thump(t, a, f0, f1, v) { tone('sine', f0, f1, t, 0.008, 0.2, 0.7 * v * a, 0.05); tone('triangle', f0 * 2, f1 * 2, t, 0.008, 0.12, 0.13 * v * a, 0.05); }
-  function bell(f, t, v) { tone('sine', f, f, t, 0.003, 1.3, 0.2 * v, 0.8); tone('sine', f * 2.76, f * 2.76, t, 0.003, 0.5, 0.055 * v, 0.8); tone('sine', f * 5.4, f * 5.4, t, 0.003, 0.2, 0.025 * v, 0.8); }
+  function bell(f, t, v) { if (!isFinite(f) || !(f > 0) || !isFinite(t) || !(v > 0)) return; tone('sine', f, f, t, 0.003, 1.3, 0.2 * v, 0.8); tone('sine', f * 2.76, f * 2.76, t, 0.003, 0.5, 0.055 * v, 0.8); tone('sine', f * 5.4, f * 5.4, t, 0.003, 0.2, 0.025 * v, 0.8); }
   const S = {
     ping() { if (!ac) return; const t = now(); tone('sine', 880, 587, t, 0.004, 1.5, 0.26, 0.7, 0, 0.3); tone('sine', 1760, 1174, t, 0.004, 0.5, 0.045, 0.7, 0, 0.3); burst(t, 0.001, 0.02, 0.08, 'highpass', 3000, 0, 0.7, 0.5); },
     step(soft) { if (!ac) return; burst(now(), 0.004, soft ? 0.05 : 0.075, soft ? 0.035 : 0.1, 'lowpass', soft ? 320 : 560, 0, 0.8, 0.2); },
@@ -188,14 +193,15 @@ const AU = (() => {
     click(pan, v) { if (!ac) return; const n = 3 + ((Math.random() * 2) | 0), t0 = now(); for (let i = 0; i < n; i++) burst(t0 + i * 0.032, 0.001, 0.014, 0.2 * v, 'bandpass', 3500 + Math.random() * 700, 0, 5, 0.4, pan); },
     beat(v) { if (!ac) return; const t = now(); thump(t, 1, 120, 46, v); thump(t + 0.16, 0.6, 98, 40, v); },
     hum(f, v, pan) {
-      if (!ac || v < 0.01) return; const t = now(), o = ac.createOscillator(), o2 = ac.createOscillator(), g = ac.createGain(), g2 = ac.createGain(), l = ac.createOscillator(), lg = ac.createGain();
+      if (!ac || !(v >= 0.01) || !isFinite(f) || !(f > 0) || !isFinite(pan)) return;
+      const t = now(), o = ac.createOscillator(), o2 = ac.createOscillator(), g = ac.createGain(), g2 = ac.createGain(), l = ac.createOscillator(), lg = ac.createGain();
       o.frequency.value = f; o2.frequency.value = f * 2; g2.gain.value = 0.22; l.frequency.value = 5.2; lg.gain.value = f * 0.012;
       l.connect(lg); lg.connect(o.frequency); lg.connect(o2.frequency);
       g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.14 * v, t + 0.35); g.gain.setValueAtTime(0.14 * v, t + 0.6); g.gain.exponentialRampToValueAtTime(0.0001, t + 1.5);
       o.connect(g); o2.connect(g2); g2.connect(g); out(g, 0.9, pan); o.start(t); o2.start(t); l.start(t); o.stop(t + 1.6); o2.stop(t + 1.6); l.stop(t + 1.6);
     },
     collect(f) { if (!ac) return; bell(f, now(), 1); },
-    chord(fs) { if (!ac) return; const t = now(); fs.forEach((f, i) => bell(f, t + i * 0.13, 0.9)); bell(fs[0] * 2, t + 0.42, 0.7); },
+    chord(fs) { if (!ac || !fs || !fs.length) return; const t = now(); fs.forEach((f, i) => bell(f, t + i * 0.13, 0.9)); bell(fs[0] * 2, t + 0.42, 0.7); },
     open() { if (!ac) return; const t = now(); burst(t, 0.3, 1.5, 0.4, 'lowpass', 180, 90, 0.7, 0.6); tone('sine', 73, 55, t, 0.2, 1.4, 0.35, 0.5); },
     death() { if (!ac) return; const t = now(); burst(t, 0.005, 0.9, 0.6, 'lowpass', 3000, 80, 0.7, 0.8); tone('sine', 180, 30, t, 0.005, 0.8, 0.5, 0.5); for (let i = 0; i < 5; i++) burst(t + 0.05 + Math.random() * 0.4, 0.002, 0.06, 0.25, 'bandpass', 700 + Math.random() * 900, 0, 2, 0.6, Math.random() * 2 - 1); },
     whoosh() { if (!ac) return; burst(now(), 0.03, 0.14, 0.05, 'bandpass', 900, 2400, 1.5, 0.2); },
@@ -224,7 +230,7 @@ const G = {
   waves: [], parts: [], listeners: [], notesL: [], pickups: [], exit: null, things: [], stone: null, p: { x: 0, y: 0, dist: null },
   shake: 0, pingCD: 0, throwCD: 0, pingFlash: 0, introT: 0, hint: '', hintT: 0, hintStep: 0, deadT: 0, descT: 0, blot: null,
   beatT: -9, beatV: 0, hbT: 0, near: BIG, hm: 1, autoT: 1e9, btn: [], howFrom: 'title', titleT: 0, titleWave: null, dripT: 6,
-  logoI: null, logoD: null, cx: 0, cy: 0, newBest: false, seen: store.get('hush.seen') === '1', started: false
+  logoI: null, logoD: null, cx: 0, cy: 0, newBest: false, seen: store.get('hush.seen') === '1', started: false, got: []
 };
 const MOVES = [];
 (function () {
@@ -333,9 +339,10 @@ function buildLevel(depth, title) {
   for (let y = 0; y < WPX; y++) for (let x = 0; x < WPX; x++) thr[y * WPX + x] = 14 + (B8[(y & 7) * 8 + (x & 7)] / 64 * 0.45 + rnd() * 0.35 + coarse[(y / 3 | 0) * CW + (x / 3 | 0)] * 0.2) * 226;
   bq = new Int32Array(TW * TH); bpar = new Int32Array(TW * TH).fill(-2); bdep = new Int16Array(TW * TH);
 
-  G.waves.length = 0; G.parts.length = 0; G.stone = null; G.listeners = []; G.notesL = []; G.pickups = []; G.blot = null; G.notes = 0;
+  G.waves.length = 0; G.parts.length = 0; G.stone = null; G.listeners = []; G.notesL = []; G.pickups = []; G.blot = null; G.notes = 0; G.got = [];
   const tc = i => ({ x: (i % TW) * 8 + 4, y: ((i / TW) | 0) * 8 + 4 });
   const openN = i => { let k = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (!tiles[i + dy * TW + dx]) k++; return k; };
+  const pick = a => a[(Math.random() * a.length) | 0];
   const mkL = (i, d) => { const p = tc(i); return { x: p.x, y: p.y, state: WANDER, path: null, pi: 0, ex: -1, ey: -1, wait: Math.random() * 2, timer: 0, lw: 0, litT: -9, clickT: Math.random(), anim: Math.random() * 9, ripT: -9, rx: 0, ry: 0, face: 1, onHear: null, d, rush: Math.min(4.8 + 0.4 * d, 8.6) * 8, wand: (1.6 + 0.08 * d) * 8, srch: 3.2 * 8 }; };
   if (title) {
     G.p = { x: c * 8, y: c * 8, dist: null, face: 1, anim: 0, stepAcc: 0, pfT: 0 };
@@ -348,21 +355,24 @@ function buildLevel(depth, title) {
     return;
   }
   const roomy = open.filter(i => openN(i) >= 6);
-  const start = roomy[(Math.random() * roomy.length) | 0];
+  const start = roomy.length ? pick(roomy) : open[0];
   const ds = bfs(start); let maxD = 1; for (const i of open) if (ds[i] > maxD) maxD = ds[i];
   const P = G.p = Object.assign({ face: 1, anim: 0, stepAcc: 0, pfT: 0, dist: new Float32Array(TW * TH).fill(BIG) }, tc(start));
   const far = (lo, hi, minN) => open.filter(i => ds[i] >= lo * maxD && ds[i] <= hi * maxD && openN(i) >= (minN || 3));
-  const pick = a => a[(Math.random() * a.length) | 0];
   let ex = far(0.85, 1, 4); if (!ex.length) ex = far(0.6, 1, 2); if (!ex.length) ex = open.filter(i => i !== start);
   const exit = G.exit = Object.assign({ open: false, pulseT: 0, lw: 0, litT: -9, tickT: -9 }, tc(pick(ex)));
   const roots = [196, 220, 174.61, 261.63, 233.08, 185], tri = depth % 2 ? [0, 4, 7] : [0, 3, 7];
   let minSep = 0.28 * maxD, triesN = 0; const chosen = [];
   while (chosen.length < 3 && triesN++ < 200) {
-    const cand = far(0.3, 0.92, 3); if (!cand.length) break; const i = pick(cand);
+    let cand = far(0.3, 0.92, 3); if (!cand.length) cand = open.filter(i => ds[i] >= 6); if (!cand.length) cand = open;
+    const i = pick(cand);
+    if (chosen.includes(i)) continue;
     if (Math.hypot((i % TW) - (exit.x >> 3), ((i / TW) | 0) - (exit.y >> 3)) < 7) continue;
     if (chosen.length) { const dn = bfs(i); let ok = true; for (const j of chosen) if (dn[j] < minSep) { ok = false; break; } if (!ok) { if (triesN % 40 === 0) minSep *= 0.7; continue; } }
     chosen.push(i);
   }
+  for (let g2 = 0; chosen.length < 3 && g2 < 500; g2++) { const i = pick(open); if (!chosen.includes(i) && chosen.every(j => Math.abs((i % TW) - (j % TW)) + Math.abs(((i / TW) | 0) - ((j / TW) | 0)) > 6)) chosen.push(i); }
+  for (const i of open) { if (chosen.length >= 3) break; if (!chosen.includes(i)) chosen.push(i); }
   for (let k = chosen.length - 1; k >= 0; k--) { const i = chosen.splice((Math.random() * (k + 1)) | 0, 1)[0]; G.notesL.push(Object.assign({ f: roots[(depth - 1) % roots.length] * Math.pow(2, tri[k] / 12), humT: 1 + Math.random() * 2.5, lw: 0, litT: -9, tickT: -9 }, tc(i))); }
   const pk = far(0.08, 0.9, 2), np = Math.min(2 + (depth >> 1), 5);
   for (let k = 0; k < np && pk.length; k++) { const i = pk.splice((Math.random() * pk.length) | 0, 1)[0]; if (Math.hypot((i % TW) - (start % TW), ((i / TW) | 0) - ((start / TW) | 0)) < 7) { k--; continue; } G.pickups.push(Object.assign({ lw: 0, litT: -9 }, tc(i))); }
@@ -525,7 +535,7 @@ function throwStone(tx, ty) {
 function rebuildThings() { G.things = G.listeners.concat(G.notesL, G.pickups, G.exit ? [G.exit] : []); }
 function openExit() {
   const e = G.exit; e.open = true; e.pulseT = 2.4; e.tickT = G.time;
-  spawnWave(e.x, e.y, 18, 9, 0.9, 1, 110, 'exit'); S.chord(G.notesL.map(n => n.f)); S.open(); G.shake = Math.max(G.shake, 2.5);
+  spawnWave(e.x, e.y, 18, 9, 0.9, 1, 110, 'exit'); S.chord(G.got.length === 3 ? G.got : [220, 277.18, 329.63]); S.open(); G.shake = Math.max(G.shake, 2.5);
   hint('ALL THREE. THE WAY DOWN IS OPEN.', 5);
 }
 function die() {
@@ -566,14 +576,14 @@ function updatePlay(dt) {
   }
   for (const n of G.notesL) {
     n.humT -= dt;
-    if (n.humT <= 0) { n.humT = 3.1 + Math.random() * 0.9; spawnWave(n.x, n.y, 13, 2.2, 0.5, 0.55, 62, 'hum'); n.tickT = G.time; const d = P.dist[(n.y >> 3) * TW + (n.x >> 3)]; const v = d < BIG ? Math.pow(1 - d / 215, 1.5) : 0; S.hum(n.f, v, clamp((n.x - P.x) / 80, -1, 1)); if (G.depth === 1 && G.hintStep === 2 && G.hintT <= 0) { G.hintStep = 3; hint('FOLLOW THE TICKS. FIND THREE NOTES.', 5); } }
-    if (Math.hypot(n.x - P.x, n.y - P.y) < 6.5) { G.notesL.splice(G.notesL.indexOf(n), 1); G.notes++; rebuildThings(); S.collect(n.f); spawnWave(n.x, n.y, 3, 0, 0.8, 0, 50, 'get'); plop(n.x, n.y, 5, 1.2); if (G.notes >= 3) openExit(); else if (G.depth === 1 && G.notes === 1) hint((3 - G.notes) + ' MORE.', 2.5); }
+    if (n.humT <= 0) { n.humT = 3.1 + Math.random() * 0.9; spawnWave(n.x, n.y, 13, 2.2, 0.5, 0.55, 62, 'hum'); n.tickT = G.time; const d = P.dist[(n.y >> 3) * TW + (n.x >> 3)]; S.hum(n.f, humVol(d), clamp((n.x - P.x) / 80, -1, 1)); if (G.depth === 1 && G.hintStep === 2 && G.hintT <= 0) { G.hintStep = 3; hint('FOLLOW THE TICKS. FIND THREE NOTES.', 5); } }
+    if (Math.hypot(n.x - P.x, n.y - P.y) < 6.5) { G.notesL.splice(G.notesL.indexOf(n), 1); G.notes++; G.got.push(n.f); rebuildThings(); S.collect(n.f); spawnWave(n.x, n.y, 3, 0, 0.8, 0, 50, 'get'); plop(n.x, n.y, 5, 1.2); if (G.notes >= 3) openExit(); else if (G.depth === 1 && G.notes === 1) hint((3 - G.notes) + ' MORE.', 2.5); }
   }
   for (let i = G.pickups.length - 1; i >= 0; i--) { const p = G.pickups[i]; if (Math.hypot(p.x - P.x, p.y - P.y) < 6.5) { G.pickups.splice(i, 1); G.stones = Math.min(9, G.stones + 1); rebuildThings(); S.pickup(); spawnWave(p.x, p.y, 2.5, 0, 0.7, 0, 50, 'get'); } }
   const e = G.exit;
   if (e.open) {
     e.pulseT -= dt;
-    if (e.pulseT <= 0) { e.pulseT = 2.4; spawnWave(e.x, e.y, 12, 4, 0.6, 0.7, 62, 'exit'); e.tickT = G.time; const d = P.dist[(e.y >> 3) * TW + (e.x >> 3)]; S.hum(98, d < BIG ? Math.pow(1 - d / 215, 1.5) * 1.3 : 0, clamp((e.x - P.x) / 80, -1, 1)); }
+    if (e.pulseT <= 0) { e.pulseT = 2.4; spawnWave(e.x, e.y, 12, 4, 0.6, 0.7, 62, 'exit'); e.tickT = G.time; const d = P.dist[(e.y >> 3) * TW + (e.x >> 3)]; S.hum(98, humVol(d) * 1.3, clamp((e.x - P.x) / 80, -1, 1)); }
     if (Math.hypot(e.x - P.x, e.y - P.y) < 7.5) { G.state = 'descend'; G.descT = 0; G.depth++; setBest(G.depth); S.descend(); return; }
   }
   updateListeners(dt, true); if (G.state !== 'play') return;
