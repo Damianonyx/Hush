@@ -104,6 +104,8 @@ function drawText(s, x, y, sc, c, halo) {
   }
 }
 function textC(s, cx, y, sc, c, halo) { drawText(s, cx - textW(s, sc) / 2, y, sc, c, halo); }
+/* text on a paper plate so it stays readable when ink washes underneath */
+function plateText(s, cx, y, sc, pad) { const w = textW(s, sc); frect(Math.round(cx - w / 2) - pad, y - pad, w + pad * 2, 7 * sc + pad * 2, C_PAPER); drawText(s, cx - w / 2, y, sc, C_INK); }
 function para(s, cx, y, maxW, lh) {
   const words = s.split(' '); let line = '';
   for (const w of words) { const t = line ? line + ' ' + w : w; if (line && textW(t, 1) > maxW) { textC(line, cx, y, 1, C_INK); y += lh; line = w; } else line = t; }
@@ -134,8 +136,9 @@ function icon(s, x, y, dith, c) { for (let j = 0; j < s.h; j++) for (let i = 0; 
 const AU = (() => {
   let ac = null, master, revIn, drone, noiseBuf, muted = store.get('hush.mute') === '1';
   const now = () => ac.currentTime;
+  /* must be called from a real user-activation event (pointerup / touchend / click / keydown) */
   function init() {
-    if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+    if (ac) { if (ac.state === 'suspended') { const p = ac.resume(); if (p && p.catch) p.catch(() => {}); } return; }
     const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
     try { ac = new AC(); } catch (e) { ac = null; return; }
     master = ac.createGain(); master.gain.value = muted ? 0 : 0.9;
@@ -155,7 +158,8 @@ const AU = (() => {
     const ns = ac.createBufferSource(); ns.buffer = noiseBuf; ns.loop = true;
     const nf = ac.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 240; nf.Q.value = 0.6;
     const ng = ac.createGain(); ng.gain.value = 0.1; ns.connect(nf); nf.connect(ng); ng.connect(drone); ns.start();
-    if (ac.state === 'suspended') ac.resume();
+    try { const b = ac.createBuffer(1, 1, sr), s = ac.createBufferSource(); s.buffer = b; s.connect(ac.destination); s.start(0); } catch (e) {}
+    if (ac.state === 'suspended') { const p = ac.resume(); if (p && p.catch) p.catch(() => {}); }
   }
   function out(n, wet, pan) {
     let m = n;
@@ -203,6 +207,7 @@ const AU = (() => {
   };
   return {
     init, S,
+    get ready() { return !!ac; },
     get muted() { return muted; },
     toggle() { muted = !muted; store.set('hush.mute', muted ? '1' : '0'); if (ac) master.gain.setTargetAtTime(muted ? 0 : 0.9, now(), 0.02); },
     duck(on) { if (ac) drone.gain.setTargetAtTime(on ? 0.03 : 0.11, now(), 0.15); }
@@ -634,31 +639,37 @@ function drawTick(wx, wy, age, life) {
 }
 function drawEdgeInk(s) {
   const dep = Math.round(s * 18); if (dep < 1) return;
-  for (let y = 0; y < vh; y++) { const dy = Math.min(y, vh - 1 - y), mid = dy >= dep; for (let x = 0; x < vw; x++) { const dx = Math.min(x, vw - 1 - x); if (mid && dx >= dep) { if (mid && dx >= dep && x >= dep && x < vw - dep) { x = vw - dep - 1; } continue; } const d = Math.min(dx, dy), i = y * vw + x; if ((1 - d / dep) * 300 > edgeN[i]) out32[i] = C_INK; } }
+  for (let y = 0; y < vh; y++) { const dy = Math.min(y, vh - 1 - y), mid = dy >= dep; for (let x = 0; x < vw; x++) { const dx = Math.min(x, vw - 1 - x); if (mid && dx >= dep) { if (x >= dep && x < vw - dep) x = vw - dep - 1; continue; } const d = Math.min(dx, dy), i = y * vw + x; if ((1 - d / dep) * 300 > edgeN[i]) out32[i] = C_INK; } }
 }
 function addBtn(id, label, cx, cy) { const w = textW(label, 1) + 14, h = 15; G.btn.push({ id, label, x: Math.round(cx - w / 2), y: Math.round(cy - h / 2), w, h }); }
-function drawBtns() { for (const b of G.btn) { box(b.x, b.y, b.w, b.h, C_INK); drawText(b.label, b.x + 7, b.y + 4, 1, C_INK); } }
+function drawBtns() { for (const b of G.btn) { frect(b.x - 3, b.y - 3, b.w + 6, b.h + 6, C_PAPER); box(b.x, b.y, b.w, b.h, C_INK); drawText(b.label, b.x + 7, b.y + 4, 1, C_INK); } }
 function hitBtn(x, y) { for (const b of G.btn) if (x >= b.x - 6 && x <= b.x + b.w + 6 && y >= b.y - 5 && y <= b.y + b.h + 5) return b; return null; }
 function drawHUD() {
-  drawText('DEPTH ' + G.depth, 5, 5, 1, C_INK, true);
+  frect(2, 2, textW('DEPTH ' + G.depth, 1) + 6, 11, C_PAPER); drawText('DEPTH ' + G.depth, 5, 5, 1, C_INK);
+  frect(2, 14, 52, 10, C_PAPER);
   for (let i = 0; i < 3; i++) icon(SP.nIcon, 5 + i * 8, 16, i >= G.notes);
-  icon(SP.peb, 33, 17); drawText('x' + G.stones, 40, 16, 1, C_INK, true);
-  const p = UI.pause; box(p.x - 7, p.y - 6, 14, 13, C_INK); frect(p.x - 3, p.y - 3, 2, 7, C_INK); frect(p.x + 1, p.y - 3, 2, 7, C_INK);
+  icon(SP.peb, 33, 17); drawText('x' + G.stones, 40, 16, 1, C_INK);
+  const p = UI.pause; frect(p.x - 10, p.y - 9, 20, 19, C_PAPER); box(p.x - 7, p.y - 6, 14, 13, C_INK); frect(p.x - 3, p.y - 3, 2, 7, C_INK); frect(p.x + 1, p.y - 3, 2, 7, C_INK);
   const b = UI.ping, cd = G.pingCD / PING_CD;
+  disc(b.x, b.y, b.r + 2, C_PAPER);
   if (G.pingFlash > 0) { disc(b.x, b.y, b.r, C_INK); textC('PING', b.x, b.y - 3, 1, C_PAPER); }
   else { circle(b.x, b.y, b.r, C_INK, cd > 0 ? 1 - cd : undefined); circle(b.x, b.y, b.r - 4, C_INK, cd > 0 ? 1 - cd : undefined); circle(b.x, b.y - 10, 3, C_INK); pset(b.x, b.y - 10, C_INK); textC('PING', b.x, b.y + 1, 1, C_INK); }
   const tb = UI.thr, has = G.stones > 0;
+  disc(tb.x, tb.y, tb.r + 2, C_PAPER);
   if (G.throwCD > 0.3) { disc(tb.x, tb.y, tb.r, C_INK); icon(SP.peb, tb.x - 2, tb.y - 5, false, C_PAPER); textC(String(G.stones), tb.x, tb.y + 1, 1, C_PAPER); }
   else { circle(tb.x, tb.y, tb.r, C_INK, has ? undefined : 0.35); icon(SP.peb, tb.x - 2, tb.y - 5, !has); textC(String(G.stones), tb.x, tb.y + 1, 1, C_INK); }
-  textC('THROW', tb.x, tb.y + tb.r + 3, 1, C_INK, true);
-  if (isTouch) { if (joy.on) { circle(joy.bx, joy.by, UI.joy.r, C_INK); disc(joy.bx + joy.vx * UI.joy.r, joy.by + joy.vy * UI.joy.r, 8, C_INK); } else { for (let a = 0; a < 40; a++) if (a & 1) { pset(UI.joy.x + Math.round(Math.cos(a / 40 * 6.283) * UI.joy.r), UI.joy.y + Math.round(Math.sin(a / 40 * 6.283) * UI.joy.r), C_INK); pset(UI.joy.x + Math.round(Math.cos(a / 40 * 6.283) * 8), UI.joy.y + Math.round(Math.sin(a / 40 * 6.283) * 8), C_INK); } } }
-  if (G.hintT > 0 && G.hint) { const tw = textW(G.hint, 1), sc = tw > vw - 12 ? 1 : 1; if (tw <= vw - 8) textC(G.hint, vw / 2, 28, sc, C_INK, true); else { const words = G.hint.split(' '); let l1 = '', l2 = ''; for (const w of words) { if (textW((l1 ? l1 + ' ' : '') + w, 1) <= vw - 12 || !l1) l1 = l1 ? l1 + ' ' + w : w; else l2 = l2 ? l2 + ' ' + w : w; } textC(l1, vw / 2, 28, 1, C_INK, true); textC(l2, vw / 2, 38, 1, C_INK, true); } }
-  if (G.introT > 0) textC('DEPTH ' + G.depth, vw / 2, vh * 0.3, 2, C_INK, true);
-  if (!isTouch && G.depth === 1 && G.levelT < 14 && ((G.levelT * 2) | 0) % 2 === 0) textC('WASD MOVE  SPACE PING  CLICK THROW', vw / 2, vh - 12, 1, C_INK, true);
+  plateText('THROW', tb.x, tb.y + tb.r + 3, 1, 1);
+  if (isTouch) {
+    if (joy.on) { disc(joy.bx, joy.by, UI.joy.r + 2, C_PAPER, true); circle(joy.bx, joy.by, UI.joy.r, C_INK); disc(joy.bx + joy.vx * UI.joy.r, joy.by + joy.vy * UI.joy.r, 8, C_INK); }
+    else { disc(UI.joy.x, UI.joy.y, UI.joy.r + 2, C_PAPER, true); for (let a = 0; a < 40; a++) if (a & 1) { pset(UI.joy.x + Math.round(Math.cos(a / 40 * 6.283) * UI.joy.r), UI.joy.y + Math.round(Math.sin(a / 40 * 6.283) * UI.joy.r), C_INK); pset(UI.joy.x + Math.round(Math.cos(a / 40 * 6.283) * 8), UI.joy.y + Math.round(Math.sin(a / 40 * 6.283) * 8), C_INK); } }
+  }
+  if (G.hintT > 0 && G.hint) { const tw = textW(G.hint, 1); if (tw <= vw - 8) plateText(G.hint, vw / 2, 28, 1, 3); else { const words = G.hint.split(' '); let l1 = '', l2 = ''; for (const w of words) { if (textW((l1 ? l1 + ' ' : '') + w, 1) <= vw - 14 || !l1) l1 = l1 ? l1 + ' ' + w : w; else l2 = l2 ? l2 + ' ' + w : w; } plateText(l1, vw / 2, 28, 1, 3); plateText(l2, vw / 2, 40, 1, 3); } }
+  if (G.introT > 0) plateText('DEPTH ' + G.depth, vw / 2, vh * 0.3, 2, 3);
+  if (!isTouch && G.depth === 1 && G.levelT < 14 && ((G.levelT * 2) | 0) % 2 === 0) plateText('WASD MOVE  SPACE PING  CLICK THROW', vw / 2, vh - 13, 1, 2);
 }
 function drawAim() {
   const P = G.p, l = stoneLanding(P.x + aim.dx, P.y + aim.dy); if (!l) return;
-  seg(P.x - camX, P.y - camY, l.x - camX, l.y - camY, C_INK, 6); circle(l.x - camX, l.y - camY, 4, C_INK); pset(l.x - camX, l.y - camY, C_INK);
+  seg(P.x - camX, P.y - camY, l.x - camX, l.y - camY, C_INK, 6); disc(l.x - camX, l.y - camY, 6, C_PAPER); circle(l.x - camX, l.y - camY, 4, C_INK); pset(l.x - camX, l.y - camY, C_INK);
 }
 function drawHow() {
   const rules = ['YOU CANNOT SEE. SOUND DRAWS THE CAVE.', 'PING REVEALS IT, AND CALLS LISTENERS TO YOU.', 'MOVE SOFTLY. STANDING STILL IS SILENT.', 'THROW STONES TO LURE THEM AWAY.', 'FIND THREE NOTES TO OPEN THE WAY DOWN.'];
@@ -666,7 +677,7 @@ function drawHow() {
   const portrait = vh > vw; let y;
   if (portrait) { textC('HOW TO PLAY', vw / 2, 20, 2, C_INK); y = 46; for (const r of rules) { y = para(r, vw / 2, y, vw - 16, 10) + 5; } y += 6; for (const c of ctl) y = para(c, vw / 2, y, vw - 16, 10) + 2; }
   else { textC('HOW TO PLAY', vw / 2, 12, 1, C_INK); y = 30; for (const r of rules) y = para(r, vw * 0.27, y, vw * 0.46, 10) + 5; y = 30; for (const c of ctl) y = para(c, vw * 0.75, y, vw * 0.4, 10) + 3; }
-  if (((G.time * 1.6) % 2) < 1.3 || true) textC('TAP TO CONTINUE', vw / 2, vh - 18, 1, C_INK);
+  textC('TAP TO CONTINUE', vw / 2, vh - 18, 1, C_INK);
 }
 function render(dt) {
   out32.set(paperBuf);
@@ -674,7 +685,7 @@ function render(dt) {
   const st = G.state;
   if (st !== 'howto') {
     if (st === 'title') { camX = Math.round(G.cx - vw / 2); camY = Math.round(G.cy - vh * 0.3); }
-    else { const k = st === 'dead' ? 0.44 : 0.44; const sh = G.shake; camX = Math.round(G.p.x - vw / 2 + (sh > 0.2 ? (Math.random() - 0.5) * sh * 1.6 : 0)); camY = Math.round(G.p.y - vh * (vh > vw ? k : 0.5) + (sh > 0.2 ? (Math.random() - 0.5) * sh * 1.6 : 0)); }
+    else { const sh = G.shake; camX = Math.round(G.p.x - vw / 2 + (sh > 0.2 ? (Math.random() - 0.5) * sh * 1.6 : 0)); camY = Math.round(G.p.y - vh * (vh > vw ? 0.44 : 0.5) + (sh > 0.2 ? (Math.random() - 0.5) * sh * 1.6 : 0)); }
     stampEntities();
     renderWorld(dt, st === 'descend' ? 9 : st === 'pause' ? 0 : 1);
     for (const L of G.listeners) { const a = G.time - L.ripT; if (a < 0 || a > 0.32) continue; const r = 3 + a * 26, ox = ((a * 30) | 0); for (let k = 0; k < 14; k++) { if ((k + ox) & 1) continue; const an = k / 14 * 6.283; pset(Math.round(L.rx - camX + Math.cos(an) * r), Math.round(L.ry - camY + Math.sin(an) * r), C_INK); } }
@@ -684,8 +695,8 @@ function render(dt) {
   if (st === 'title') {
     const y = Math.round(vh * 0.56);
     addBtn('begin', 'BEGIN', vw / 2, y); addBtn('how', 'HOW TO PLAY', vw / 2, y + 22);
-    if (G.best > 0) textC('BEST DEPTH ' + G.best, vw / 2, vh - 26, 1, C_INK, true);
-    textC('SOUND ON, IF YOU DARE', vw / 2, vh - 14, 1, C_INK, true);
+    if (G.best > 0) plateText('BEST DEPTH ' + G.best, vw / 2, vh - 27, 1, 3);
+    plateText('SOUND ON, IF YOU DARE', vw / 2, vh - 14, 1, 3);
     drawBtns();
   } else if (st === 'howto') { drawHow(); }
   else if (st === 'play') {
@@ -695,18 +706,17 @@ function render(dt) {
     if (pulse > 0.04) drawEdgeInk(pulse * 1.25);
     if (aim.on && G.stones > 0) drawAim();
     drawHUD();
-    if (G.state === 'descend') textC('DEPTH ' + G.depth, vw / 2, vh * 0.4, 2, C_INK, true);
+    if (G.state === 'descend') plateText('DEPTH ' + G.depth, vw / 2, vh * 0.4, 2, 3);
   } else if (st === 'pause') {
-    textC('PAUSED', vw / 2, vh * 0.2, 2, C_INK, true);
+    plateText('PAUSED', vw / 2, vh * 0.2, 2, 4);
     const y = Math.round(vh * 0.42), gap = 20;
     addBtn('resume', 'RESUME', vw / 2, y); addBtn('how', 'HOW TO PLAY', vw / 2, y + gap); addBtn('sound', 'SOUND: ' + (AU.muted ? 'OFF' : 'ON'), vw / 2, y + gap * 2); addBtn('quit', 'QUIT', vw / 2, y + gap * 3);
     drawBtns();
   } else if (st === 'dead') {
     if (G.deadT > 1.3) {
-      const y = Math.round(vh * 0.14);
-      textC('CAUGHT', vw / 2, y, 3, C_INK, true);
-      textC('DEPTH REACHED  ' + G.depth, vw / 2, y + 32, 1, C_INK, true);
-      textC(G.newBest ? 'NEW BEST!' : 'BEST  ' + G.best, vw / 2, y + 44, 1, C_INK, true);
+      const y = Math.round(vh * 0.14), l1 = 'DEPTH REACHED  ' + G.depth, l2 = G.newBest ? 'NEW BEST!' : 'BEST  ' + G.best, w = Math.max(textW('CAUGHT', 3), textW(l1, 1), textW(l2, 1)) + 12;
+      frect(Math.round(vw / 2 - w / 2), y - 5, w, 62, C_PAPER);
+      textC('CAUGHT', vw / 2, y, 3, C_INK); textC(l1, vw / 2, y + 32, 1, C_INK); textC(l2, vw / 2, y + 44, 1, C_INK);
       addBtn('again', 'DESCEND AGAIN', vw / 2, vh * 0.7); addBtn('title', 'TITLE', vw / 2, vh * 0.7 + 22);
       drawBtns();
     }
@@ -717,10 +727,13 @@ function render(dt) {
 /* ================= input ================= */
 const pointers = {};
 function evtXY(e) { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) / cssScale, y: (e.clientY - r.top) / cssScale }; }
+/* Chrome only grants user activation for touch on touchend/pointerup, so audio is unlocked there (mouse and keys activate on down) */
+function unlock() { AU.init(); if (AU.ready) G.started = true; }
 function btnAction(id) {
   S.ui();
   if (id === 'begin') { if (!G.seen) { G.seen = true; store.set('hush.seen', '1'); G.howFrom = 'start'; G.state = 'howto'; } else startRun(); }
   else if (id === 'how') { G.howFrom = G.state === 'pause' ? 'pause' : 'title'; G.state = 'howto'; }
+  else if (id === 'tap') { G.state = G.howFrom === 'start' ? (startRun(), 'play') : G.howFrom; }
   else if (id === 'again') startRun();
   else if (id === 'title') toTitle();
   else if (id === 'resume') { G.state = 'play'; AU.duck(false); }
@@ -733,7 +746,7 @@ function setJoy(x, y) {
   const m = Math.min(1, d / R); if (m < 0.2) { joy.vx = joy.vy = 0; } else { joy.vx = dx / R; joy.vy = dy / R; }
 }
 function onDown(e) {
-  e.preventDefault(); AU.init(); G.started = true;
+  e.preventDefault(); if (e.pointerType === 'mouse') unlock();
   try { cv.setPointerCapture(e.pointerId); } catch (_) {}
   const { x, y } = evtXY(e); const mouse = e.pointerType === 'mouse';
   if (!mouse) isTouch = true;
@@ -745,7 +758,7 @@ function onDown(e) {
     if (mouse) { throwStone(camX + x, camY + y); return; }
     if (x < vw * 0.55 && y > vh * 0.3 && !joy.on) { joy.on = true; joy.id = e.pointerId; joy.bx = clamp(x, 26, vw * 0.55 - 14); joy.by = clamp(y, 40, vh - 30); pointers[e.pointerId] = { kind: 'joy' }; setJoy(x, y); }
   } else if (st === 'title' || st === 'pause' || (st === 'dead' && G.deadT > 1.3)) { const b = hitBtn(x, y); if (b) btnAction(b.id); }
-  else if (st === 'howto') { S.ui(); G.state = G.howFrom === 'start' ? (startRun(), 'play') : G.howFrom; }
+  else if (st === 'howto') btnAction('tap');
 }
 function onMove(e) { const p = pointers[e.pointerId]; if (!p) return; const { x, y } = evtXY(e); if (p.kind === 'joy') setJoy(x, y); else { aim.dx = x - p.bx; aim.dy = y - p.by; } }
 function onUp(e, cancel) {
@@ -755,8 +768,10 @@ function onUp(e, cancel) {
 }
 cv.addEventListener('pointerdown', onDown);
 cv.addEventListener('pointermove', onMove);
-cv.addEventListener('pointerup', e => onUp(e, false));
+cv.addEventListener('pointerup', e => { unlock(); onUp(e, false); });
 cv.addEventListener('pointercancel', e => onUp(e, true));
+document.addEventListener('touchend', unlock, { passive: true });
+document.addEventListener('click', unlock);
 const stop = e => e.preventDefault();
 document.addEventListener('touchstart', stop, { passive: false });
 document.addEventListener('touchmove', stop, { passive: false });
@@ -767,7 +782,7 @@ document.addEventListener('wheel', e => { if (e.ctrlKey) e.preventDefault(); }, 
 window.addEventListener('keydown', e => {
   const k = e.code; if (k === 'Space' || k.startsWith('Arrow')) e.preventDefault();
   if (e.repeat) return;
-  K[k] = true; AU.init(); G.started = true;
+  K[k] = true; unlock();
   const st = G.state, ok = k === 'Space' || k === 'Enter';
   if (st === 'play') { if (k === 'Space') doPing(); else if (k === 'KeyP' || k === 'Escape') { G.state = 'pause'; AU.duck(true); S.ui(); } }
   else if (st === 'title') { if (ok) btnAction('begin'); else if (k === 'KeyH') btnAction('how'); }
@@ -777,7 +792,7 @@ window.addEventListener('keydown', e => {
   if (k === 'KeyM' && st !== 'pause') AU.toggle();
 });
 window.addEventListener('keyup', e => { K[e.code] = false; });
-window.addEventListener('blur', () => { for (const k in K) K[k] = false; joy.on = false; aim.on = false; pointers = {}; if (G.state === 'play') { G.state = 'pause'; AU.duck(true); } });
+window.addEventListener('blur', () => { for (const k in K) K[k] = false; joy.on = false; aim.on = false; for (const k in pointers) delete pointers[k]; if (G.state === 'play') { G.state = 'pause'; AU.duck(true); } });
 document.addEventListener('visibilitychange', () => { if (document.hidden && G.state === 'play') { G.state = 'pause'; AU.duck(true); } });
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 120));
