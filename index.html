@@ -225,7 +225,7 @@ const AU = (() => {
 const S = AU.S;
 
 /* ================= world ================= */
-let TW = 0, TH = 0, WPX = 0, tiles = null, solid = null, ink = null, thr = null, reveal = null, spr2 = null;
+let TW = 0, TH = 0, WPX = 0, tiles = null, solid = null, thr = null, spr2 = null, line = null;
 let bq = null, bpar = null, bdep = null;
 let camX = 0, camY = 0;
 const G = {
@@ -336,13 +336,46 @@ function wanderPath(L) {
   return null;
 }
 const B8 = [0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22, 3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21];
-/* chamfer distance (3 per px) from every pixel to the nearest source pixel */
-function chamfer(src) {
-  const W = WPX, n = W * W, d = new Uint8Array(n);
-  for (let i = 0; i < n; i++) d[i] = src[i] ? 0 : 255;
-  for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { const i = y * W + x; let v = d[i]; if (v === 0) continue; if (x > 0) { const a = d[i - 1] + 3; if (a < v) v = a; } if (y > 0) { const j = i - W; let a = d[j] + 3; if (a < v) v = a; if (x > 0) { a = d[j - 1] + 4; if (a < v) v = a; } if (x < W - 1) { a = d[j + 1] + 4; if (a < v) v = a; } } d[i] = v > 255 ? 255 : v; }
-  for (let y = W - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) { const i = y * W + x; let v = d[i]; if (v === 0) continue; if (x < W - 1) { const a = d[i + 1] + 3; if (a < v) v = a; } if (y < W - 1) { const j = i + W; let a = d[j] + 3; if (a < v) v = a; if (x < W - 1) { a = d[j + 1] + 4; if (a < v) v = a; } if (x > 0) { a = d[j - 1] + 4; if (a < v) v = a; } } d[i] = v > 255 ? 255 : v; }
-  return d;
+/* cave walls as a pen drawing: marching squares over the tile-centre lattice (so the line chamfers corners instead of
+   stair-stepping), shared vertices wobble by a fixed jitter, a few short strokes sit just inside on the rock side.
+   idx = tl | tr<<1 | br<<2 | bl<<3; an edge is crossed only when its two corners differ. */
+function buildOutline() {
+  const n = WPX * WPX, L = line = new Uint8Array(n);
+  const jit = (a, b, c) => { let h = (Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263) + Math.imul(c | 0, 1274126177)) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+  const set = (x, y, v) => { if (x >= 0 && y >= 0 && x < WPX && y < WPX) { const i = y * WPX + x; if (v > L[i]) L[i] = v; } };
+  const draw = (x0, y0, x1, y1, v) => {
+    x0 = Math.round(x0); y0 = Math.round(y0); x1 = Math.round(x1); y1 = Math.round(y1);
+    if (!isFinite(x0) || !isFinite(y0) || !isFinite(x1) || !isFinite(y1)) return;
+    const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1; let e = dx + dy;
+    for (let k = dx - dy + 2; k > 0; k--) { set(x0, y0, v); if (x0 === x1 && y0 === y1) break; const e2 = 2 * e; if (e2 >= dy) { e += dy; x0 += sx; } if (e2 <= dx) { e += dx; y0 += sy; } }
+  };
+  /* crossing point on the lattice edge (lx,ly)-(lx+1,ly) [kind 0] or (lx,ly)-(lx,ly+1) [kind 1]; keyed so both cells agree */
+  const P = (lx, ly, kind) => [(lx + 0.5) * 8 + 4 + (jit(lx, ly, kind * 2 + 11) - 0.5) * 3, (ly + 0.5) * 8 + 4 + (jit(lx, ly, kind * 2 + 12) - 0.5) * 3];
+  const seg = (a, b, cx, cy, wx, wy) => {
+    if (!a || !b) return;
+    draw(a[0], a[1], b[0], b[1], 1);
+    if (jit(cx, cy, 77) < 0.16) { const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2; let dx = wx - mx, dy = wy - my; const d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d; draw(mx + dx * 2.6, my + dy * 2.6, mx + dx * 5, my + dy * 5, 2); }
+  };
+  for (let cy = 0; cy < TH - 1; cy++) for (let cx = 0; cx < TW - 1; cx++) {
+    const tl = tiles[cy * TW + cx], tr = tiles[cy * TW + cx + 1], br = tiles[(cy + 1) * TW + cx + 1], bl = tiles[(cy + 1) * TW + cx];
+    const idx = tl | (tr << 1) | (br << 2) | (bl << 3); if (idx === 0 || idx === 15) continue;
+    let wx = 0, wy = 0, c = 0;
+    if (tl) { wx += cx * 8 + 4; wy += cy * 8 + 4; c++; } if (tr) { wx += cx * 8 + 12; wy += cy * 8 + 4; c++; } if (br) { wx += cx * 8 + 12; wy += cy * 8 + 12; c++; } if (bl) { wx += cx * 8 + 4; wy += cy * 8 + 12; c++; }
+    wx /= c; wy /= c;
+    const top = tl !== tr ? P(cx, cy, 0) : null, right = tr !== br ? P(cx + 1, cy, 1) : null, bottom = bl !== br ? P(cx, cy + 1, 0) : null, left = tl !== bl ? P(cx, cy, 1) : null;
+    switch (idx) {
+      case 1: case 14: seg(top, left, cx, cy, wx, wy); break;                      /* tl alone / all but tl */
+      case 2: case 13: seg(top, right, cx, cy, wx, wy); break;                     /* tr alone / all but tr */
+      case 4: case 11: seg(right, bottom, cx, cy, wx, wy); break;                  /* br alone / all but br */
+      case 8: case 7: seg(bottom, left, cx, cy, wx, wy); break;                    /* bl alone / all but bl */
+      case 3: case 12: seg(left, right, cx, cy, wx, wy); break;                    /* top row / bottom row */
+      case 6: case 9: seg(top, bottom, cx, cy, wx, wy); break;                     /* right column / left column */
+      case 5: seg(top, left, cx, cy, wx, wy); seg(right, bottom, cx, cy, wx, wy); break;   /* saddle tl + br */
+      case 10: seg(top, right, cx, cy, wx, wy); seg(bottom, left, cx, cy, wx, wy); break;  /* saddle tr + bl */
+    }
+  }
+  /* the odd extra pixel on the rock side so the line swells like a pen stroke (never more than 2px wide) */
+  for (let y = 1; y < WPX - 1; y++) for (let x = 1; x < WPX - 1; x++) { const i = y * WPX + x; if (L[i] !== 1 || jit(x, y, 5) > 0.12) continue; if (solid[i + 1]) L[i + 1] = 1; else if (solid[i + WPX]) L[i + WPX] = 1; }
 }
 
 function buildLevel(depth, title) {
@@ -360,16 +393,10 @@ function buildLevel(depth, title) {
   }
   if (tut || title) { open = []; for (let i = 0; i < TW * TH; i++) if (!tiles[i]) open.push(i); }
   const n = WPX * WPX;
-  solid = new Uint8Array(n); ink = new Uint8Array(n); thr = new Uint8Array(n); reveal = new Float32Array(n); spr2 = new Float32Array(n);
+  solid = new Uint8Array(n); thr = new Uint8Array(n); spr2 = new Float32Array(n);
   for (let i = 0; i < TW * TH; i++) if (tiles[i]) { const bx = (i % TW) * 8, by = ((i / TW) | 0) * 8; for (let py = 0; py < 8; py++) for (let px = 0; px < 8; px++) solid[(by + py) * WPX + bx + px] = 1; }
-  /* ink weights: walls = 2px outline + hatch fringe, floor = faint bleed beside walls (keeps passages readable) */
-  const dw = chamfer(solid), fl = new Uint8Array(n); for (let i = 0; i < n; i++) fl[i] = solid[i] ? 0 : 1; const df = chamfer(fl);
-  for (let y = 0; y < WPX; y++) for (let x = 0; x < WPX; x++) {
-    const i = y * WPX + x;
-    if (solid[i]) { const d = dw[i]; ink[i] = d <= 7 ? 255 : (d <= 17 && ((x + y) & 3) === 0) ? 150 : 0; }
-    else { const d = df[i]; ink[i] = d <= 3 ? 55 + rnd() * 75 : d <= 7 ? rnd() * 50 : 0; }
-  }
-  for (const i of open) if (rnd() < 0.07) { const x = (i % TW) * 8 + 1 + ((rnd() * 6) | 0), y = ((i / TW) | 0) * 8 + 1 + ((rnd() * 6) | 0); ink[y * WPX + x] = 200; if (rnd() < 0.35) ink[y * WPX + x + 1] = 200; }
+  /* walls are an outline only: the floor and the inside of the rock stay paper */
+  buildOutline();
   const CW = (WPX / 3 | 0) + 2, coarse = new Float32Array(CW * CW); for (let i = 0; i < coarse.length; i++) coarse[i] = rnd();
   for (let y = 0; y < WPX; y++) for (let x = 0; x < WPX; x++) thr[y * WPX + x] = 14 + (B8[(y & 7) * 8 + (x & 7)] / 64 * 0.45 + rnd() * 0.35 + coarse[(y / 3 | 0) * CW + (x / 3 | 0)] * 0.2) * 226;
   bq = new Int32Array(TW * TH); bpar = new Int32Array(TW * TH).fill(-2); bdep = new Int16Array(TW * TH);
@@ -447,7 +474,7 @@ function paintWave(w) {
   const r = w.r, fade = clamp((w.maxR - r) / (w.maxR * 0.3), 0, 1); if (fade <= 0) return;
   const trail = Math.max(4, w.step + 2), band = Math.max(trail, 12);
   const tx0 = Math.max(1, (-camX >> 3) - 1), tx1 = Math.min(TW - 2, ((camX + vw) >> 3) + 1), ty0 = Math.max(1, (-camY >> 3) - 1), ty1 = Math.min(TH - 2, ((camY + vh) >> 3) + 1);
-  const D = w.dist, Sd = solid, H = ink, R = reveal, Q = spr2, N = thr, rs = w.ring * fade, ws = w.str * fade, lim = r - band - 14;
+  const D = w.dist, Sd = solid, Q = spr2, N = thr, Ln = line, rs = w.ring * fade, ws = w.str * fade, lim = r - band - 14;
   for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
     const dc = D[ty * TW + tx]; if (dc >= BIG || dc < lim || dc > r + 14) continue;
     const i0 = (ty - 1) * TW + tx - 1; let a = D[i0], b = D[i0 + 1], c = D[i0 + TW], d = D[i0 + TW + 1];
@@ -460,8 +487,9 @@ function paintWave(w) {
         const u = (px - 3.5) * 0.125, fu = u < 0 ? 1 + u : u, i = wi + px;
         const e = r - (a + ab * fu + (c - a + (cd - ab) * fu) * fv) + (N[i] - 128) * 0.016;
         if (e < 0 || e > band) continue;
-        if (Sd[i]) { if (ws > R[i]) R[i] = ws; }
-        else { const val = e < trail ? rs * (1 - e / trail) : 0; if (val > Q[i]) Q[i] = val; const h = H[i]; if (h) { const hv = ws * h * 0.0039; if (hv > R[i]) R[i] = hv; } }
+        /* the wall outline (and its few rock-side strokes) is inked as the front reaches it; the floor only ever carries the moving ring */
+        if (Ln[i] && ws > Q[i]) Q[i] = ws;
+        if (!Sd[i]) { const val = e < trail ? rs * (1 - e / trail) : 0; if (val > Q[i]) Q[i] = val; }
       }
     }
   }
@@ -694,16 +722,17 @@ function stampLogo(r) {
 
 /* ================= render ================= */
 function renderWorld(dt, dec) {
-  const base = dt * 0.22 * dec, mul = dt * 0.55 * dec, R = reveal, Q = spr2, I = ink, N = thr;
+  const base = dt * 0.22 * dec, mul = dt * 0.55 * dec, Q = spr2, N = thr, Ln = line;
   const x0 = Math.max(0, -camX), x1 = Math.min(vw, WPX - camX), y0 = Math.max(0, -camY), y1 = Math.min(vh, WPX - camY);
   for (let y = y0; y < y1; y++) {
     let wi = (camY + y) * WPX + camX + x0, oi = y * vw + x0;
     for (let x = x0; x < x1; x++, wi++, oi++) {
-      let a = R[wi], b = Q[wi];
-      if (a > 0 || b > 0) {
-        if (a > 0) { a -= base + a * mul; if (a < 0.03) a = 0; R[wi] = a; }
-        if (b > 0) { b -= base + b * mul; if (b < 0.03) b = 0; Q[wi] = b; }
-        if (a * I[wi] > N[wi] || b * 255 > N[wi]) out32[oi] = C_INK;
+      let b = Q[wi];
+      if (b > 0) {
+        b -= base + b * mul; if (b < 0.03) b = 0; Q[wi] = b;
+        /* outline pixels stay solid ink for most of the fade and only dissolve into grain at the very end;
+           everything else (the ring, the logo, the splatter) keeps the grainy fade */
+        if (Ln[wi] ? (b > 0.25 || b * 255 > N[wi]) : b * 255 > N[wi]) out32[oi] = C_INK;
       }
     }
   }

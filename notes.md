@@ -4,17 +4,17 @@
 - **Settings for every round:** `output_config.effort: "max"`, `stream: true`, `max_tokens: 64000`. MiniMax accepted all three as asked, so nothing had to be lowered.
 - **Date:** 2026-12-04
 - **Prompt:** [`prompt.md`](prompt.md), sent word for word as one user message
-- **Game:** [`index.html`](index.html), byte-identical to the text of M4's round 7 reply. No human or other model edited the game code. The only joining was in rounds 5–6, where M4's continuation was appended to its own cut-off text; round 7 then replaced the whole document.
+- **Game:** [`index.html`](index.html), byte-identical to the text of M4's round 10 reply. No human or other model edited the game code. The only joining was in rounds 5–6, where M4's continuation was appended to its own cut-off text; round 7 then replaced the whole document.
 - **Raw output:** [`response.json`](response.json) holds every round's request settings, the user message and the full assistant message (all thinking and text blocks) rebuilt from the stream.
 
 ## Summary
 
 | | |
 |---|---|
-| Rounds | 7 (1 original + 3 fix rounds, 1 creator-requested redesign, 1 continuation, 1 fix round), one conversation |
-| Total wall-clock time | 2,177.0 s (about 36.3 min), plus about 402 s for a dropped attempt (see round 5) |
-| Total input tokens | 997,518 (28,678 uncached + 968,840 cache reads) |
-| Total output tokens | 298,162 (150,283 thinking) |
+| Rounds | 10 (1 original, 3 fix rounds, 1 creator-requested redesign, 1 continuation, 1 fix round, 1 creator-requested wall outline change, 2 fix rounds), one conversation |
+| Total wall-clock time | 2,842.7 s (about 47.4 min), plus about 402 s for a dropped attempt (see round 5) |
+| Total input tokens | 2,035,027 (29,915 uncached + 2,005,112 cache reads) |
+| Total output tokens | 420,827 (167,309 thinking) |
 | Effort | max |
 
 ## Rounds
@@ -30,6 +30,9 @@ Each round resent the whole conversation so far: the prompt, every earlier assis
 | 5 | Creator feedback: readability and character pass | 512.7 s | 93 + 177,536 | 64,000 (42,391) | `max_tokens` |
 | 6 | Continue round 5's cut-off HTML | 121.8 s | 235 + 241,628 | 21,772 (9,721) | `end_turn` |
 | 7 | Fix: infinite loop freeze in Listener drawing | 185.8 s | 349 + 263,632 | 36,632 (2,607) | `end_turn` |
+| 8 | Creator feedback: cave walls as clean outlines | 288.5 s | 426 + 300,612 | 48,023 (12,656) | `end_turn` |
+| 9 | Fix: crash in the outline builder | 183.2 s | 357 + 349,060 | 37,183 (1,695) | `end_turn` |
+| 10 | Fix: outlines buried under floor dither | 194.0 s | 454 + 386,600 | 37,459 (2,675) | `end_turn` |
 
 ### Round 1: cut off while thinking
 M4 spent all 64,000 output tokens on thinking (about 221k characters of design notes) and hit `max_tokens` before writing any HTML.
@@ -73,8 +76,28 @@ M4 rounded the inputs and capped the drawing loops. Retest:
 - **Console:** no errors or warnings in three desktop sessions (key-and-mouse play, about 20 s each), a 40-round phone session (joystick, ping, deaths, restarts) or the title and controls flow.
 - **Audio:** runs after the first tap.
 
+### Round 8: creator feedback, clean wall outlines
+After the round 7 demo the creator asked for the cave walls to be clean outlines. The message asked for:
+- ink outlines about 1 px wide (2 at most) along the wall/floor boundary;
+- floor and wall interiors left as paper;
+- lines that follow the cave's shape rather than the 8 px tile grid;
+- the reveal, fade and ink bleed kept as they were.
+
+M4 added a marching-squares outline builder (`buildOutline`). Testing it: `TypeError: Cannot read properties of null (reading '0')` at `seg` ← `buildOutline` ← `buildLevel`, on every level build. Its case table put case 6 (tr+br) and case 9 (tl+bl), which are vertical boundaries, with the saddle cases 10 and 5, so `seg` was handed a crossing point that doesn't exist.
+
+### Round 9: outline crash fix
+M4 fixed the case table and made `seg`/`draw` skip null points. Retest: no errors on phone or desktop. But a 60-second 1920×1080 recording still showed walls as dotted bands, not lines. Two causes:
+1. The old floor ink layer was still active. `ink[i] = d <= 3 ? 35 + rnd()*60 : d <= 7 ? rnd()*30 : 0` for floor pixels near walls, still revealed in `paintWave`, buried the outline in dither.
+2. The outline itself went through the noisy dither threshold in `renderWorld`, so it broke into dots as soon as it started fading.
+
+### Round 10: outlines made visible
+M4 removed the near-wall floor ink, drew outline pixels solid while revealed, and let them dissolve only late in the fade. Retest:
+- **Console:** no errors or warnings in three desktop sessions, a 40-round phone session or the title flow. The title-tap freeze reproduction stays fixed.
+- **Look:** after each ping the cave is left as thin ink lines with the floor back to paper. During the ping itself, the moving ring still floods narrow corridors with dots for under a second before clearing.
+
 ## Browser check (final build)
 - Headless Chromium through Playwright, Pixel 7 emulation (412×839 CSS px, DPR 2.625) and 1280×720 desktop
 - Console: no errors or warnings. No network requests (the file has no external URLs).
+- Desktop: 60-second 1920×1080 keyboard-and-mouse session recorded with no errors
 - Frame rate: about 60 fps in the headless browser (not a real mid-range Android device)
-- Phone screenshot of the guided first level, with the new explorer character and a note: [`screenshot.png`](screenshot.png)
+- Phone screenshot of the guided first level, with the explorer character, a note and a wall outline: [`screenshot.png`](screenshot.png)
