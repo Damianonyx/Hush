@@ -32,7 +32,7 @@ const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { ret
 /* ================= canvas ================= */
 const cv = document.getElementById('c');
 const ctx = cv.getContext('2d', { alpha: false });
-let vw = 0, vh = 0, cssScale = 1, img = null, out32 = null, paperBuf = null, edgeN = null;
+let vw = 0, vh = 0, cssScale = 1, img = null, out32 = null, paperBuf = null, edgeN = null, ringBuf = null;
 const UI = { ping: { x: 0, y: 0, r: 24 }, thr: { x: 0, y: 0, r: 19 }, pause: { x: 0, y: 0, r: 9 }, joy: { x: 0, y: 0, r: 22 } };
 const joy = { on: false, id: -1, bx: 0, by: 0, vx: 0, vy: 0 };
 const aim = { on: false, dx: 0, dy: 0, x: 0, y: 0 };
@@ -50,7 +50,7 @@ function resize() {
   if (nw !== vw || nh !== vh) {
     vw = nw; vh = nh; cv.width = vw; cv.height = vh;
     img = ctx.createImageData(vw, vh); out32 = new Uint32Array(img.data.buffer);
-    paperBuf = new Uint32Array(vw * vh); edgeN = new Uint8Array(vw * vh);
+    paperBuf = new Uint32Array(vw * vh); edgeN = new Uint8Array(vw * vh); ringBuf = new Uint8Array(vw * vh);
     for (let i = 0; i < vw * vh; i++) {
       const n = Math.random(); const s = n < 0.5 ? 0 : n < 0.8 ? -3 : n < 0.95 ? -6 : 3;
       paperBuf[i] = rgb(PAPER[0] + s, PAPER[1] + s, PAPER[2] + s - (s < 0 ? 1 : 0));
@@ -470,11 +470,13 @@ function spawnWave(x, y, vis, hear, ring, str, speed, kind) {
   const w = { id: ++waveId, x, y, sx, sy, r: 0, step: 0, maxR: vis * 8, hear: hear * 8, ring, str, speed, dist, kind };
   G.waves.push(w); return w;
 }
+/* the travelling ring is redrawn from scratch every frame into ringBuf (screen space, cleared each frame), so it never
+   leaves a wake; only the wall outline goes into the slowly fading spr2 layer */
 function paintWave(w) {
   const r = w.r, fade = clamp((w.maxR - r) / (w.maxR * 0.3), 0, 1); if (fade <= 0) return;
-  const trail = Math.max(4, w.step + 2), band = Math.max(trail, 12);
+  const band = 12;
   const tx0 = Math.max(1, (-camX >> 3) - 1), tx1 = Math.min(TW - 2, ((camX + vw) >> 3) + 1), ty0 = Math.max(1, (-camY >> 3) - 1), ty1 = Math.min(TH - 2, ((camY + vh) >> 3) + 1);
-  const D = w.dist, Sd = solid, Q = spr2, N = thr, Ln = line, rs = w.ring * fade, ws = w.str * fade, lim = r - band - 14;
+  const D = w.dist, Sd = solid, Q = spr2, N = thr, Ln = line, RB = ringBuf, rs = w.ring * fade * 255, ws = w.str * fade, lim = r - band - 14;
   for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
     const dc = D[ty * TW + tx]; if (dc >= BIG || dc < lim || dc > r + 14) continue;
     const i0 = (ty - 1) * TW + tx - 1; let a = D[i0], b = D[i0 + 1], c = D[i0 + TW], d = D[i0 + TW + 1];
@@ -485,11 +487,18 @@ function paintWave(w) {
       const v = (py - 3.5) * 0.125, fv = v < 0 ? 1 + v : v, wi = (ty * 8 + py) * WPX + tx * 8;
       for (let px = 0; px < 8; px++) {
         const u = (px - 3.5) * 0.125, fu = u < 0 ? 1 + u : u, i = wi + px;
-        const e = r - (a + ab * fu + (c - a + (cd - ab) * fu) * fv) + (N[i] - 128) * 0.016;
-        if (e < 0 || e > band) continue;
-        /* the wall outline (and its few rock-side strokes) is inked as the front reaches it; the floor only ever carries the moving ring */
+        const e = r - (a + ab * fu + (c - a + (cd - ab) * fu) * fv);
+        if (e < -3 || e > band) continue;
+        /* the wall outline (and its few rock-side strokes) is inked as the front reaches it and fades with the ink */
         if (Ln[i] && ws > Q[i]) Q[i] = ws;
-        if (!Sd[i]) { const val = e < trail ? rs * (1 - e / trail) : 0; if (val > Q[i]) Q[i] = val; }
+        /* the ring: a 1px line at the front with a slight wobble, the odd broken pixel and a few trailing bleed dots */
+        if (!Sd[i]) {
+          const ej = e + (N[i] - 128) * 0.012;
+          if (ej >= 0 && ej < 2.6 && (ej < 1.3 || (N[i] & 7) === 0) && ((N[i] + 7) & 63) !== 0) {
+            const sx = (i % WPX) - camX, sy = ((i / WPX) | 0) - camY;
+            if (sx >= 0 && sy >= 0 && sx < vw && sy < vh) { const o = sy * vw + sx; if (rs > RB[o]) RB[o] = rs; }
+          }
+        }
       }
     }
   }
@@ -499,6 +508,7 @@ function touch(w) {
   for (let i = 0; i < th.length; i++) { const t = th[i]; if (t.lw === w.id) continue; const d = w.dist[(t.y >> 3) * TW + (t.x >> 3)]; if (d < BIG && d <= w.r) { t.lw = w.id; t.litT = G.time; if (w.hear > 0 && d <= w.hear && t.onHear) t.onHear(w); } }
 }
 function updateWaves(dt) {
+  ringBuf.fill(0);
   for (let i = G.waves.length - 1; i >= 0; i--) {
     const w = G.waves[i]; const r0 = w.r; w.r += w.speed * dt; w.step = w.r - r0;
     if (w.r > w.maxR + 16) { if (G.titleWave === w) G.titleWave = null; G.waves.splice(i, 1); continue; }
@@ -697,8 +707,13 @@ function updatePlay(dt) {
   if (G.tut) updateTutorial(dt, moved);
   if (G.hintT > 0) G.hintT -= dt;
 }
+function updateCamera() {
+  if (G.state === 'title') { camX = Math.round(G.cx - vw / 2); camY = Math.round(G.cy - vh * 0.3); }
+  else { const sh = G.shake; camX = Math.round(G.p.x - vw / 2 + (sh > 0.2 ? (Math.random() - 0.5) * sh * 1.6 : 0)); camY = Math.round(G.p.y - vh * (vh > vw ? 0.44 : 0.5) + (sh > 0.2 ? (Math.random() - 0.5) * sh * 1.6 : 0)); }
+}
 function update(dt) {
   if (G.state === 'pause' || G.state === 'howto') return;
+  updateCamera();
   G.time += dt;
   if (G.state === 'title') updateTitle(dt);
   else if (G.state === 'play') updatePlay(dt);
@@ -731,11 +746,16 @@ function renderWorld(dt, dec) {
       if (b > 0) {
         b -= base + b * mul; if (b < 0.03) b = 0; Q[wi] = b;
         /* outline pixels stay solid ink for most of the fade and only dissolve into grain at the very end;
-           everything else (the ring, the logo, the splatter) keeps the grainy fade */
+           everything else (the logo, the splatter) keeps the grainy fade */
         if (Ln[wi] ? (b > 0.25 || b * 255 > N[wi]) : b * 255 > N[wi]) out32[oi] = C_INK;
       }
     }
   }
+}
+/* this frame's rings: solid thin ink when loud, a dotted line when faint (soft footsteps, hums, drips) */
+function drawRing() {
+  const RB = ringBuf, n = RB.length, W = vw;
+  for (let i = 0; i < n; i++) { const v = RB[i]; if (v === 0) continue; const x = i % W, y = (i / W) | 0; if (v >= 178 || (v >= 100 ? ((x + y) & 1) === 0 : ((x + y) & 3) === 0)) out32[i] = C_INK; }
 }
 function icon(s, x, y, dith, c) { for (let j = 0; j < s.h; j++) for (let i = 0; i < s.w; i++) if (s.d[j * s.w + i] && (!dith || ((i + j) & 1))) pset(x + i, y + j, c || C_INK); }
 /* entities are drawn straight onto the page: crisp while visible, breaking up into grain as they fade */
@@ -908,9 +928,9 @@ function render(dt) {
   G.btn.length = 0;
   const st = G.state;
   if (st !== 'howto') {
-    if (st === 'title') { camX = Math.round(G.cx - vw / 2); camY = Math.round(G.cy - vh * 0.3); }
-    else { const sh = G.shake; camX = Math.round(G.p.x - vw / 2 + (sh > 0.2 ? (Math.random() - 0.5) * sh * 1.6 : 0)); camY = Math.round(G.p.y - vh * (vh > vw ? 0.44 : 0.5) + (sh > 0.2 ? (Math.random() - 0.5) * sh * 1.6 : 0)); }
+    updateCamera();
     renderWorld(dt, st === 'descend' ? 9 : st === 'pause' ? 0 : 1);
+    drawRing();
     for (const L of G.listeners) { const a = G.time - L.ripT; if (a < 0 || a > 0.34) continue; const r = 4 + a * 30, n = L.ripV > 0.6 ? 16 : 10, ox = ((a * 30) | 0); for (let k = 0; k < n; k++) { if ((k + ox) & 1) continue; const an = k / n * 6.283; pset(Math.round(L.rx - camX + Math.cos(an) * r), Math.round(L.ry - camY + Math.sin(an) * r), C_INK); } }
     for (const p of G.parts) { const s = p.s; for (let yy = 0; yy < s; yy++) for (let xx = 0; xx < s; xx++) pset(Math.round(p.x - camX) + xx, Math.round(p.y - camY) + yy, C_INK); }
     if (G.stone) { const s = G.stone; disc(Math.round(s.x - camX), Math.round(s.y - camY), 1, C_INK); pset(Math.round(s.x - camX), Math.round(s.y - camY - s.z), C_INK); pset(Math.round(s.x - camX) + 1, Math.round(s.y - camY - s.z), C_INK); }

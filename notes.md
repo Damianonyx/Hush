@@ -4,17 +4,17 @@
 - **Settings for every round:** `output_config.effort: "max"`, `stream: true`, `max_tokens: 64000`. MiniMax accepted all three as asked, so nothing had to be lowered.
 - **Date:** 2026-12-04
 - **Prompt:** [`prompt.md`](prompt.md), sent word for word as one user message
-- **Game:** [`index.html`](index.html), byte-identical to the text of M4's round 10 reply. No human or other model edited the game code. The only joining was in rounds 5–6, where M4's continuation was appended to its own cut-off text; round 7 then replaced the whole document.
+- **Game:** [`index.html`](index.html), byte-identical to the text of M4's round 11 reply. No human or other model edited the game code. The only joining was in rounds 5–6, where M4's continuation was appended to its own cut-off text; round 7 then replaced the whole document.
 - **Raw output:** [`response.json`](response.json) holds every round's request settings, the user message and the full assistant message (all thinking and text blocks) rebuilt from the stream.
 
 ## Summary
 
 | | |
 |---|---|
-| Rounds | 10 (1 original, 3 fix rounds, 1 creator-requested redesign, 1 continuation, 1 fix round, 1 creator-requested wall outline change, 2 fix rounds), one conversation |
-| Total wall-clock time | 2,842.7 s (about 47.4 min), plus about 402 s for a dropped attempt (see round 5) |
-| Total input tokens | 2,035,027 (29,915 uncached + 2,005,112 cache reads) |
-| Total output tokens | 420,827 (167,309 thinking) |
+| Rounds | 11 (1 original, 3 fix rounds, 1 creator-requested redesign, 1 continuation, 1 fix round, 1 creator-requested wall outline change, 2 fix rounds, 1 creator-requested thin ping ring), one conversation |
+| Total wall-clock time | 3,051.9 s (about 50.9 min), plus about 402 s for a dropped attempt (see round 5) |
+| Total input tokens | 2,460,052 (30,428 uncached + 2,429,624 cache reads) |
+| Total output tokens | 459,791 (171,131 thinking) |
 | Effort | max |
 
 ## Rounds
@@ -33,6 +33,7 @@ Each round resent the whole conversation so far: the prompt, every earlier assis
 | 8 | Creator feedback: cave walls as clean outlines | 288.5 s | 426 + 300,612 | 48,023 (12,656) | `end_turn` |
 | 9 | Fix: crash in the outline builder | 183.2 s | 357 + 349,060 | 37,183 (1,695) | `end_turn` |
 | 10 | Fix: outlines buried under floor dither | 194.0 s | 454 + 386,600 | 37,459 (2,675) | `end_turn` |
+| 11 | Creator feedback: ping as a thin ring | 209.2 s | 513 + 424,512 | 38,964 (3,822) | `end_turn` |
 
 ### Round 1: cut off while thinking
 M4 spent all 64,000 output tokens on thinking (about 221k characters of design notes) and hit `max_tokens` before writing any HTML.
@@ -94,6 +95,17 @@ M4 fixed the case table and made `seg`/`draw` skip null points. Retest: no error
 M4 removed the near-wall floor ink, drew outline pixels solid while revealed, and let them dissolve only late in the fade. Retest:
 - **Console:** no errors or warnings in three desktop sessions, a 40-round phone session or the title flow. The title-tap freeze reproduction stays fixed.
 - **Look:** after each ping the cave is left as thin ink lines with the floor back to paper. During the ping itself, the moving ring still floods narrow corridors with dots for under a second before clearing.
+
+### Round 11: creator feedback, a thin ping ring
+After the round 10 PC demo the creator asked for the ping to be a thin ring. The cause of the flood: in `paintWave`, every frame the ring wrote floor pixels within `trail = max(4, w.step + 2)` px behind the front into `spr2`. That's the same slowly fading, dither-thresholded buffer that holds the outlines, so the ring left a dotted wake that filled narrow corridors. The message asked for:
+- a 1–2 px solid ring drawn fresh each frame at the front, with no wake;
+- the same path distance as before, so it still bends around corners and stops at walls;
+- smaller, fainter rings for footsteps and stones;
+- everything else unchanged.
+
+Retest:
+- **Console:** no errors or warnings in three desktop sessions, a 40-round phone session, the title flow or a 60-second 1920×1080 recording. The freeze reproduction stays fixed.
+- **Look:** no flood. Corridors stay paper while the ping travels, and walls are left as clean outlines. The ring is thin but comes out as a broken line of dashes and specks rather than one continuous stroke.
 
 ## Browser check (final build)
 - Headless Chromium through Playwright, Pixel 7 emulation (412×839 CSS px, DPR 2.625) and 1280×720 desktop
