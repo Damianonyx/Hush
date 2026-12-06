@@ -4,17 +4,17 @@
 - **Settings for every round:** `output_config.effort: "max"`, `stream: true`, `max_tokens: 64000`. MiniMax accepted all three as asked, so nothing had to be lowered.
 - **Date:** 2026-12-04
 - **Prompt:** [`prompt.md`](prompt.md), sent word for word as one user message
-- **Game:** [`index.html`](index.html), byte-identical to the text of M4's round 11 reply. No human or other model edited the game code. The only joining was in rounds 5–6, where M4's continuation was appended to its own cut-off text; round 7 then replaced the whole document.
+- **Game:** [`index.html`](index.html), byte-identical to the text of M4's round 12 reply. No human or other model edited the game code. The only joining was in rounds 5–6, where M4's continuation was appended to its own cut-off text; round 7 then replaced the whole document.
 - **Raw output:** [`response.json`](response.json) holds every round's request settings, the user message and the full assistant message (all thinking and text blocks) rebuilt from the stream.
 
 ## Summary
 
 | | |
 |---|---|
-| Rounds | 11 (1 original, 3 fix rounds, 1 creator-requested redesign, 1 continuation, 1 fix round, 1 creator-requested wall outline change, 2 fix rounds, 1 creator-requested thin ping ring), one conversation |
-| Total wall-clock time | 3,051.9 s (about 50.9 min), plus about 402 s for a dropped attempt (see round 5) |
-| Total input tokens | 2,460,052 (30,428 uncached + 2,429,624 cache reads) |
-| Total output tokens | 459,791 (171,131 thinking) |
+| Rounds | 12 (1 original, 3 fix rounds, 1 creator-requested redesign, 1 continuation, 1 fix round, 1 creator-requested wall outline change, 2 fix rounds, 1 creator-requested thin ping ring, 1 creator-requested colour pass), one conversation |
+| Total wall-clock time | 3,365.7 s (about 56.1 min), plus about 402 s for a dropped attempt (see round 5) |
+| Total input tokens | 2,924,740 (494,924 uncached + 2,429,816 cache reads) |
+| Total output tokens | 509,925 (184,305 thinking) |
 | Effort | max |
 
 ## Rounds
@@ -34,6 +34,7 @@ Each round resent the whole conversation so far: the prompt, every earlier assis
 | 9 | Fix: crash in the outline builder | 183.2 s | 357 + 349,060 | 37,183 (1,695) | `end_turn` |
 | 10 | Fix: outlines buried under floor dither | 194.0 s | 454 + 386,600 | 37,459 (2,675) | `end_turn` |
 | 11 | Creator feedback: ping as a thin ring | 209.2 s | 513 + 424,512 | 38,964 (3,822) | `end_turn` |
+| 12 | Creator feedback: colour (dark palette) | 313.8 s | 464,496 + 192 | 50,134 (13,174) | `end_turn` |
 
 ### Round 1: cut off while thinking
 M4 spent all 64,000 output tokens on thinking (about 221k characters of design notes) and hit `max_tokens` before writing any HTML.
@@ -107,9 +108,25 @@ Retest:
 - **Console:** no errors or warnings in three desktop sessions, a 40-round phone session, the title flow or a 60-second 1920×1080 recording. The freeze reproduction stays fixed.
 - **Look:** no flood. Corridors stay paper while the ping travels, and walls are left as clean outlines. The ring is thin but comes out as a broken line of dashes and specks rather than one continuous stroke.
 
+### Round 12: creator feedback, colour
+The creator asked for colour and shared a reference video, a dark industrial control-room render. They chose to make HUSH dark like the video rather than keep the paper page. The palette was sampled from the video's frames; the video itself was not sent to M4. Colours:
+- darkness: #090d10 near-black navy, with faint grain;
+- walls: teal outlines (#3f6c63) that flash cyan (#bfdad7) at the ring;
+- ping ring: blue (#5794d8);
+- notes: amber-orange (#eb763e);
+- exit: blue (#2064b7);
+- Listeners: alarm red (#d02624);
+- player: pale cyan;
+- accents: magenta (#a75a8c).
+
+Glows were to be cheap pixel halos, not blur. The prompt cache had expired by then (two days after round 11), so this round's 464,496 input tokens were billed uncached. Retest:
+- **Console:** no errors or warnings in three desktop sessions, a 40-round phone session, the title flow or a 60-second 1920×1080 recording. The freeze reproduction stays fixed.
+- **Audio:** starts on the first tap.
+- **Look:** dark navy world, teal outlines, glowing amber notes, red Listeners, a red and magenta caught splatter, a magenta edge pulse with the heartbeat, cyan HUD text and amber highlights on pressed buttons.
+
 ## Browser check (final build)
 - Headless Chromium through Playwright, Pixel 7 emulation (412×839 CSS px, DPR 2.625) and 1280×720 desktop
 - Console: no errors or warnings. No network requests (the file has no external URLs).
 - Desktop: 60-second 1920×1080 keyboard-and-mouse session recorded with no errors
 - Frame rate: about 60 fps in the headless browser (not a real mid-range Android device)
-- Phone screenshot of the guided first level, with the explorer character, a note and a wall outline: [`screenshot.png`](screenshot.png)
+- Phone screenshot of the guided first level in the round 12 colour palette: [`screenshot.png`](screenshot.png)
