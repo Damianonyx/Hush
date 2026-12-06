@@ -150,39 +150,40 @@ const SP = {
   nIcon: spr(['..##.', '..#.#', '..#..', '..#..', '.##..', '##...'])
 };
 
-/* ================= audio ================= */
+/* ================= audio: effects, ambience and a generative score ================= */
 const AU = (() => {
-  let ac = null, master, revIn, drone, noiseBuf, muted = store.get('hush.mute') === '1';
+  let ac = null, master, sfxBus, ambBus, musicBus, duckG, revIn, noiseBuf;
+  let musicOn = store.get('hush.music') !== '0', soundOn = store.get('hush.sound') !== '0';
   const now = () => ac.currentTime;
+  const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
   /* must be called from a real user-activation event (pointerup / touchend / click / keydown) */
   function init() {
     if (ac) { if (ac.state === 'suspended') { const p = ac.resume(); if (p && p.catch) p.catch(() => {}); } return; }
     const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
     try { ac = new AC(); } catch (e) { ac = null; return; }
-    master = ac.createGain(); master.gain.value = muted ? 0 : 0.9;
-    const comp = ac.createDynamicsCompressor(); master.connect(comp); comp.connect(ac.destination);
-    const sr = ac.sampleRate, n = (sr * 2.6) | 0, ir = ac.createBuffer(2, n, sr);
+    const sr = ac.sampleRate;
+    master = ac.createGain(); master.gain.value = 0.9;
+    /* limiter so nothing clips */
+    const lim = ac.createDynamicsCompressor(); lim.threshold.value = -9; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.2;
+    master.connect(lim); lim.connect(ac.destination);
+    sfxBus = ac.createGain(); sfxBus.gain.value = soundOn ? 1 : 0; sfxBus.connect(master);
+    ambBus = ac.createGain(); ambBus.gain.value = 0.9; ambBus.connect(sfxBus);
+    musicBus = ac.createGain(); musicBus.gain.value = 0; musicBus.connect(master);
+    duckG = ac.createGain(); duckG.gain.value = 1; duckG.connect(musicBus);
+    const n = (sr * 2.6) | 0, ir = ac.createBuffer(2, n, sr);
     for (let ch = 0; ch < 2; ch++) { const d = ir.getChannelData(ch); let lp = 0; for (let i = 0; i < n; i++) { const t = i / n; lp += ((Math.random() * 2 - 1) - lp) * (0.6 - 0.45 * t); d[i] = lp * Math.pow(1 - t, 2.8) * Math.min(1, i / (sr * 0.01)); } }
     const conv = ac.createConvolver(); conv.buffer = ir; revIn = ac.createGain(); revIn.connect(conv);
     const rg = ac.createGain(); rg.gain.value = 0.5; conv.connect(rg); rg.connect(master);
     noiseBuf = ac.createBuffer(1, sr * 2, sr); const nd = noiseBuf.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
-    drone = ac.createGain(); drone.gain.setValueAtTime(0.0001, now()); drone.gain.linearRampToValueAtTime(0.11, now() + 5); drone.connect(master);
-    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 340; lp.connect(drone);
-    const mk = (type, f, g, det) => { const o = ac.createOscillator(), gn = ac.createGain(); o.type = type; o.frequency.value = f; o.detune.value = det; gn.gain.value = g; o.connect(gn); gn.connect(lp); o.start(); return gn; };
-    const g2 = mk('sine', 55, 0.35, 9), g3 = mk('sine', 82.4, 0.22, -6);
-    mk('sine', 55, 0.5, 0); mk('triangle', 110, 0.09, 4); mk('sine', 164.8, 0.035, 0);
-    const lfo = (f, a, p) => { const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = f; g.gain.value = a; o.connect(g); g.connect(p); o.start(); };
-    lfo(0.07, 0.14, g2.gain); lfo(0.113, 0.1, g3.gain);
-    const ns = ac.createBufferSource(); ns.buffer = noiseBuf; ns.loop = true;
-    const nf = ac.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 240; nf.Q.value = 0.6;
-    const ng = ac.createGain(); ng.gain.value = 0.1; ns.connect(nf); nf.connect(ng); ng.connect(drone); ns.start();
+    startAmbience(); startMusic();
+    setInterval(tick, 50);
     try { const b = ac.createBuffer(1, 1, sr), s = ac.createBufferSource(); s.buffer = b; s.connect(ac.destination); s.start(0); } catch (e) {}
     if (ac.state === 'suspended') { const p = ac.resume(); if (p && p.catch) p.catch(() => {}); }
   }
   function out(n, wet, pan) {
     let m = n;
     if (pan && isFinite(pan) && ac.createStereoPanner) { const p = ac.createStereoPanner(); p.pan.value = clamp(pan, -1, 1); m.connect(p); m = p; }
-    m.connect(master);
+    m.connect(sfxBus);
     if (wet) { const s = ac.createGain(); s.gain.value = wet; m.connect(s); s.connect(revIn); }
   }
   /* every AudioParam write is guarded: Web Audio throws on non-finite or non-positive ramp targets */
@@ -202,11 +203,13 @@ const AU = (() => {
   }
   function thump(t, a, f0, f1, v) { tone('sine', f0, f1, t, 0.008, 0.2, 0.7 * v * a, 0.05); tone('triangle', f0 * 2, f1 * 2, t, 0.008, 0.12, 0.13 * v * a, 0.05); }
   function bell(f, t, v) { if (!isFinite(f) || !(f > 0) || !isFinite(t) || !(v > 0)) return; tone('sine', f, f, t, 0.003, 1.3, 0.2 * v, 0.8); tone('sine', f * 2.76, f * 2.76, t, 0.003, 0.5, 0.055 * v, 0.8); tone('sine', f * 5.4, f * 5.4, t, 0.003, 0.2, 0.025 * v, 0.8); }
+  /* dip the score under the sounds players hunt by ear */
+  function duckMusic(amt, dur) { if (!ac) return; const t = ac.currentTime; duckG.gain.cancelScheduledValues(t); duckG.gain.setTargetAtTime(1 - clamp(amt, 0, 0.95), t, 0.012); duckG.gain.setTargetAtTime(1, t + dur, 0.18); }
   const S = {
-    ping() { if (!ac) return; const t = now(); tone('sine', 880, 587, t, 0.004, 1.5, 0.26, 0.7, 0, 0.3); tone('sine', 1760, 1174, t, 0.004, 0.5, 0.045, 0.7, 0, 0.3); burst(t, 0.001, 0.02, 0.08, 'highpass', 3000, 0, 0.7, 0.5); },
-    step(soft) { if (!ac) return; burst(now(), 0.004, soft ? 0.05 : 0.075, soft ? 0.035 : 0.1, 'lowpass', soft ? 320 : 560, 0, 0.8, 0.2); },
-    clack(pan, v) { if (!ac) return; for (let k = 0; k < 2; k++) { const t = now() + k * 0.075, a = v * (k ? 0.45 : 1); burst(t, 0.001, 0.05, 0.5 * a, 'bandpass', 2600, 0, 3, 0.7, pan); tone('sine', 1700, 900, t, 0.001, 0.05, 0.18 * a, 0.7, pan); } },
-    click(pan, v) { if (!ac) return; const n = 3 + ((Math.random() * 2) | 0), t0 = now(); for (let i = 0; i < n; i++) burst(t0 + i * 0.032, 0.001, 0.014, 0.2 * v, 'bandpass', 3500 + Math.random() * 700, 0, 5, 0.4, pan); },
+    ping() { if (!ac) return; const t = now(); duckMusic(0.6, 0.55); tone('sine', 880, 587, t, 0.004, 1.5, 0.26, 0.7, 0, 0.3); tone('sine', 1760, 1174, t, 0.004, 0.5, 0.045, 0.7, 0, 0.3); burst(t, 0.001, 0.02, 0.08, 'highpass', 3000, 0, 0.7, 0.5); },
+    step(soft) { if (!ac) return; duckMusic(0.3, 0.1); burst(now(), 0.004, soft ? 0.05 : 0.075, soft ? 0.035 : 0.1, 'lowpass', soft ? 320 : 560, 0, 0.8, 0.2); },
+    clack(pan, v) { if (!ac) return; duckMusic(0.4, 0.25); for (let k = 0; k < 2; k++) { const t = now() + k * 0.075, a = v * (k ? 0.45 : 1); burst(t, 0.001, 0.05, 0.5 * a, 'bandpass', 2600, 0, 3, 0.7, pan); tone('sine', 1700, 900, t, 0.001, 0.05, 0.18 * a, 0.7, pan); } },
+    click(pan, v) { if (!ac) return; if (v > 0.3) duckMusic(0.35 * v, 0.08); const n = 3 + ((Math.random() * 2) | 0), t0 = now(); for (let i = 0; i < n; i++) burst(t0 + i * 0.032, 0.001, 0.014, 0.2 * v, 'bandpass', 3500 + Math.random() * 700, 0, 5, 0.4, pan); },
     beat(v) { if (!ac) return; const t = now(); thump(t, 1, 120, 46, v); thump(t + 0.16, 0.6, 98, 40, v); },
     hum(f, v, pan) {
       if (!ac || !(v >= 0.01) || !isFinite(f) || !(f > 0) || !isFinite(pan)) return;
@@ -216,24 +219,132 @@ const AU = (() => {
       g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.14 * v, t + 0.35); g.gain.setValueAtTime(0.14 * v, t + 0.6); g.gain.exponentialRampToValueAtTime(0.0001, t + 1.5);
       o.connect(g); o2.connect(g2); g2.connect(g); out(g, 0.9, pan); o.start(t); o2.start(t); l.start(t); o.stop(t + 1.6); o2.stop(t + 1.6); l.stop(t + 1.6);
     },
-    collect(f) { if (!ac) return; bell(f, now(), 1); },
+    /* bright chime on the note's own pitch, with the octave and a sparkle above it */
+    collect(f) { if (!ac) return; const t = now(); duckMusic(0.45, 0.35); bell(f, t, 1); bell(f * 2, t + 0.05, 0.45); bell(f * 3, t + 0.11, 0.2); },
     chord(fs) { if (!ac || !fs || !fs.length) return; const t = now(); fs.forEach((f, i) => bell(f, t + i * 0.13, 0.9)); bell(fs[0] * 2, t + 0.42, 0.7); },
     open() { if (!ac) return; const t = now(); burst(t, 0.3, 1.5, 0.4, 'lowpass', 180, 90, 0.7, 0.6); tone('sine', 73, 55, t, 0.2, 1.4, 0.35, 0.5); },
-    death() { if (!ac) return; const t = now(); burst(t, 0.005, 0.9, 0.6, 'lowpass', 3000, 80, 0.7, 0.8); tone('sine', 180, 30, t, 0.005, 0.8, 0.5, 0.5); for (let i = 0; i < 5; i++) burst(t + 0.05 + Math.random() * 0.4, 0.002, 0.06, 0.25, 'bandpass', 700 + Math.random() * 900, 0, 2, 0.6, Math.random() * 2 - 1); },
+    /* low mechanical unlock: clunk, latch, click, then a rising tone */
+    unlock() { if (!ac) return; const t = now(); duckMusic(0.5, 1.2); burst(t, 0.001, 0.08, 0.5, 'lowpass', 320, 0, 1, 0.4); burst(t + 0.16, 0.001, 0.05, 0.35, 'bandpass', 900, 0, 3, 0.5); burst(t + 0.3, 0.001, 0.03, 0.25, 'highpass', 2500, 0, 1, 0.4); tone('sine', 98, 196, t + 0.3, 0.5, 1.6, 0.15, 0.7, 0, 1.5); tone('triangle', 147, 294, t + 0.3, 0.6, 1.5, 0.05, 0.7, 0, 1.5); },
+    death() { if (!ac) return; duckMusic(0.9, 2.5); const t = now(); burst(t, 0.005, 0.9, 0.6, 'lowpass', 3000, 80, 0.7, 0.8); tone('sine', 180, 30, t, 0.005, 0.8, 0.5, 0.5); for (let i = 0; i < 5; i++) burst(t + 0.05 + Math.random() * 0.4, 0.002, 0.06, 0.25, 'bandpass', 700 + Math.random() * 900, 0, 2, 0.6, Math.random() * 2 - 1); },
     gasp() { if (!ac) return; tone('sine', 300, 620, now(), 0.02, 0.16, 0.12, 0.4, 0, 0.12); },
     whoosh() { if (!ac) return; burst(now(), 0.03, 0.14, 0.05, 'bandpass', 900, 2400, 1.5, 0.2); },
     pickup() { if (!ac) return; const t = now(); tone('sine', 520, 520, t, 0.003, 0.08, 0.08, 0.4); tone('sine', 780, 780, t + 0.07, 0.003, 0.12, 0.08, 0.4); },
-    ui() { if (!ac) return; tone('sine', 440, 440, now(), 0.002, 0.04, 0.05, 0.2); },
+    ui() { if (!ac) return; tone('triangle', 660, 660, now(), 0.002, 0.05, 0.05, 0.2); },
+    hover() { if (!ac) return; tone('sine', 1320, 1320, now(), 0.002, 0.03, 0.018, 0.1); },
+    confirm() { if (!ac) return; const t = now(); tone('triangle', 660, 660, t, 0.004, 0.12, 0.1, 0.5); tone('sine', 990, 990, t + 0.09, 0.004, 0.22, 0.1, 0.6); tone('sine', 1320, 1320, t + 0.18, 0.004, 0.3, 0.06, 0.6); },
     empty() { if (!ac) return; tone('square', 110, 90, now(), 0.002, 0.08, 0.04, 0.1); },
     descend() { if (!ac) return; const t = now(); burst(t, 0.1, 1.0, 0.22, 'bandpass', 1800, 150, 1, 0.8); tone('sine', 110, 40, t, 0.05, 1.0, 0.3, 0.6); },
-    drip(pan) { if (!ac) return; tone('sine', 1500, 700, now(), 0.002, 0.07, 0.05, 1, pan); }
+    drip(pan) { if (!ac) return; tone('sine', 1500, 700, now(), 0.002, 0.07, 0.05, 1, pan); },
+    relay(pan) { if (!ac) return; const t = now(); burst(t, 0.001, 0.012, 0.05, 'bandpass', 1700, 0, 4, 0.9, pan); burst(t + 0.075, 0.001, 0.01, 0.035, 'bandpass', 2300, 0, 4, 0.9, pan); },
+    /* a Listener has heard you: an accelerating click burst and a short falling screech */
+    alert(pan, v) { if (!ac) return; const t = now(); duckMusic(0.5, 0.35); for (let i = 0; i < 7; i++) burst(t + Math.pow(i / 7, 0.7) * 0.24, 0.001, 0.014, 0.24 * v, 'bandpass', 3200 + i * 180, 0, 5, 0.4, pan); burst(t, 0.01, 0.22, 0.1 * v, 'bandpass', 2600, 1000, 3, 0.6, pan); tone('sawtooth', 1400, 620, t, 0.005, 0.2, 0.035 * v, 0.5, pan, 0.18); },
+    /* game over: a slow falling minor phrase over detuned saws */
+    sting(root) { if (!ac) return; const t = now() + 0.05, f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(1400, t); f.frequency.exponentialRampToValueAtTime(180, t + 2.2); f.connect(sfxBus); const rs = ac.createGain(); rs.gain.value = 0.5; f.connect(rs); rs.connect(revIn);
+      [root + 12, root + 8, root + 3, root - 12].forEach((m, i) => { const tt = t + i * 0.34, last = i === 3; for (const dt of [-9, 9]) { const o = ac.createOscillator(), g = ac.createGain(); o.type = 'sawtooth'; o.frequency.value = mtof(m); o.detune.value = dt; g.gain.setValueAtTime(0.0001, tt); g.gain.linearRampToValueAtTime(last ? 0.11 : 0.08, tt + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, tt + (last ? 2.2 : 0.5)); o.connect(g); g.connect(f); o.start(tt); o.stop(tt + (last ? 2.3 : 0.6)); } });
+      tone('sine', 80, 34, t + 1.0, 0.01, 1.4, 0.3, 0.5, 0, 0.6); },
+    /* level complete: a rising bell figure that lands on the minor third above the octave */
+    motif(root) { if (!ac) return; const t = now() + 0.25; [0, 7, 12, 15, 19].forEach((s, i) => bell(mtof(root + 12 + s), t + i * 0.13, 0.7 - i * 0.06)); }
   };
+
+  /* ---- distant ambience: low drone plus a slow chug of machinery and a faint electrical whine ---- */
+  function startAmbience() {
+    const drone = ac.createGain(); drone.gain.setValueAtTime(0.0001, now()); drone.gain.linearRampToValueAtTime(0.1, now() + 5); drone.connect(ambBus);
+    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 340; lp.connect(drone);
+    const mk = (type, f, g, det) => { const o = ac.createOscillator(), gn = ac.createGain(); o.type = type; o.frequency.value = f; o.detune.value = det; gn.gain.value = g; o.connect(gn); gn.connect(lp); o.start(); return gn; };
+    const g2 = mk('sine', 55, 0.35, 9), g3 = mk('sine', 82.4, 0.22, -6);
+    mk('sine', 55, 0.5, 0); mk('triangle', 110, 0.09, 4); mk('sine', 164.8, 0.035, 0);
+    const lfo = (f, a, p) => { const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = f; g.gain.value = a; o.connect(g); g.connect(p); o.start(); };
+    lfo(0.07, 0.14, g2.gain); lfo(0.113, 0.1, g3.gain);
+    const ns = ac.createBufferSource(); ns.buffer = noiseBuf; ns.loop = true;
+    const nf = ac.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 240; nf.Q.value = 0.6;
+    const ng = ac.createGain(); ng.gain.value = 0.1; ns.connect(nf); nf.connect(ng); ng.connect(drone); ns.start();
+    const ms = ac.createBufferSource(); ms.buffer = noiseBuf; ms.loop = true;
+    const mf = ac.createBiquadFilter(); mf.type = 'bandpass'; mf.frequency.value = 96; mf.Q.value = 3;
+    const mg = ac.createGain(); mg.gain.value = 0.05; ms.connect(mf); mf.connect(mg); mg.connect(ambBus); ms.start();
+    lfo(0.7, 0.045, mg.gain);
+    const wh = ac.createOscillator(), wg = ac.createGain(); wh.frequency.value = 3100; wg.gain.value = 0.003; wh.connect(wg); wg.connect(ambBus); wh.start();
+  }
+
+  /* ---- generative score: persistent voices, notes scheduled ahead on the audio clock ---- */
+  const SC = [0, 2, 3, 5, 7, 8, 10], ROOTS = [45, 43, 48, 50, 47, 44];
+  const BASS_LO = [1, 0, 0, 0, 0, 0, 1, 0], BASS_MID = [1, 0, 1, 0, 0, 1, 0, 0], BASS_HI = [1, 0, 1, 1, 0, 1, 1, 0];
+  const MODE_LVL = { none: 0, title: 0.85, play: 1, pause: 0.4, dead: 0 };
+  let padF, padG, padOsc, bOsc, bSub, bF, bG, blOsc, blG, blPan, tkG, kOsc, kG;
+  let mode = 'none', depth = 1, root = 45, bpm = 76, intensity = 0, intT = 0, notes = 0, exitOpen = false, prog = [0, 5, 3];
+  let stepT = 0, bar = 0, step = 0, bCut = 160;
+  const deg = d => { const dn = ((d % 7) + 7) % 7; return SC[dn] + 12 * Math.floor(d / 7); };
+  function startMusic() {
+    const osc = (type, f, det) => { const o = ac.createOscillator(); o.type = type; o.frequency.value = f; if (det) o.detune.value = det; return o; };
+    const gain = v => { const g = ac.createGain(); g.gain.value = v; return g; };
+    padF = ac.createBiquadFilter(); padF.type = 'lowpass'; padF.frequency.value = 420; padF.Q.value = 0.6;
+    padG = gain(0); padF.connect(padG); padG.connect(duckG);
+    const pr = gain(0.4); padG.connect(pr); pr.connect(revIn);
+    padOsc = [];
+    for (let v = 0; v < 3; v++) { const pair = []; for (const dt of [-8, 8]) { const o = osc('sawtooth', 220, dt), g = gain(0.032); o.connect(g); g.connect(padF); o.start(); pair.push(o); } padOsc.push(pair); }
+    bOsc = osc('sawtooth', 55); bSub = osc('sine', 55); bF = ac.createBiquadFilter(); bF.type = 'lowpass'; bF.frequency.value = 180; bF.Q.value = 2.5; bG = gain(0);
+    const bg1 = gain(0.55), bg2 = gain(0.7); bOsc.connect(bg1); bg1.connect(bF); bSub.connect(bg2); bg2.connect(bF); bF.connect(bG); bG.connect(duckG); bOsc.start(); bSub.start();
+    blOsc = osc('triangle', 880); blG = gain(0); blOsc.connect(blG);
+    if (ac.createStereoPanner) { blPan = ac.createStereoPanner(); blG.connect(blPan); blPan.connect(duckG); } else blG.connect(duckG);
+    const br = gain(0.6); blG.connect(br); br.connect(revIn); blOsc.start();
+    const ts = ac.createBufferSource(); ts.buffer = noiseBuf; ts.loop = true;
+    const tf = ac.createBiquadFilter(); tf.type = 'bandpass'; tf.frequency.value = 3400; tf.Q.value = 2.5; tkG = gain(0); ts.connect(tf); tf.connect(tkG); tkG.connect(duckG); ts.start();
+    kOsc = osc('sine', 50); kG = gain(0); kOsc.connect(kG); kG.connect(duckG); kOsc.start();
+  }
+  function bassNote(t, f, acc, len) {
+    bOsc.frequency.setValueAtTime(f, t); bSub.frequency.setValueAtTime(f, t);
+    bF.frequency.setTargetAtTime(bCut * 2.4, t, 0.005); bF.frequency.setTargetAtTime(bCut, t + 0.03, 0.08);
+    bG.gain.setTargetAtTime(0.3 * acc * (0.55 + 0.45 * intensity), t, 0.006); bG.gain.setTargetAtTime(0, t + len * 0.55, 0.05);
+  }
+  function blip(t, f, vel) {
+    blOsc.frequency.setValueAtTime(f, t);
+    if (blPan) blPan.pan.setTargetAtTime(Math.random() * 1.6 - 0.8, t, 0.01);
+    blG.gain.setTargetAtTime(0.08 * vel * (0.6 + 0.4 * intensity), t, 0.003); blG.gain.setTargetAtTime(0, t + 0.02, 0.05);
+  }
+  function tickHit(t, vel) { tkG.gain.setValueAtTime(0, t); tkG.gain.linearRampToValueAtTime(0.07 * vel, t + 0.001); tkG.gain.setTargetAtTime(0, t + 0.002, 0.012); }
+  function kick(t) { kOsc.frequency.setValueAtTime(95, t); kOsc.frequency.exponentialRampToValueAtTime(44, t + 0.11); kG.gain.setTargetAtTime(0.22, t, 0.003); kG.gain.setTargetAtTime(0, t + 0.07, 0.045); }
+  function schedStep(t, br, s, sd) {
+    const tl = mode === 'title' || mode === 'pause', I = intensity;
+    const d0 = prog[Math.floor(br / 4) % prog.length], tn = [deg(d0), deg(d0 + 2), deg(d0 + 4)];
+    if (s === 0 && br % 4 === 0) {
+      for (let v = 0; v < 3; v++) { const f = mtof(root + 12 + tn[v]); padOsc[v][0].frequency.setTargetAtTime(f, t, 0.4); padOsc[v][1].frequency.setTargetAtTime(f, t, 0.4); }
+      /* deeper levels: one pad voice now and then leans a semitone sharp */
+      if (depth >= 3 && Math.random() < Math.min(0.5, 0.08 * depth)) { padOsc[1][0].frequency.setTargetAtTime(mtof(root + 13 + tn[1]), t + sd * 8, 0.6); padOsc[1][0].frequency.setTargetAtTime(mtof(root + 12 + tn[1]), t + sd * 20, 0.6); }
+      padG.gain.setTargetAtTime(tl ? 0.6 : 0.5 - 0.12 * I, t, 0.9);
+    }
+    const pat = I > 0.55 ? BASS_HI : I > 0.2 ? BASS_MID : BASS_LO;
+    if (tl ? s === 0 : pat[s]) bassNote(t, mtof(root - 12 + deg(d0)), s === 0 ? 1 : 0.72, sd * (tl ? 5 : 0.8));
+    if (s === 0 && I > 0.5 && !tl) kick(t);
+    if (!tl && (notes >= 2 || I > 0.35)) { if (s === 2 || s === 6 || (I > 0.75 && (s & 1) === 0)) tickHit(t, s === 2 || s === 6 ? 1 : 0.55); if (Math.random() < 0.05) tickHit(t + sd * 0.5, 0.45); }
+    let p = tl ? 0.1 : (notes >= 1 ? 0.13 : 0.04) + 0.26 * I;
+    if (exitOpen && !tl && (s & 1) === 0) p = 0.85;
+    if (Math.random() < p) { let n = tn[(Math.random() * 3) | 0] + (Math.random() < 0.4 ? 12 : 0); if (depth >= 2 && Math.random() < Math.min(0.3, 0.05 * depth)) n += 1; blip(t + Math.random() * 0.02, mtof(root + 24 + n), 0.55 + Math.random() * 0.45); }
+  }
+  /* the interval only pumps the scheduler; every note start is placed on the AudioContext clock */
+  function tick() {
+    if (!ac || ac.state !== 'running') return;
+    const t = ac.currentTime;
+    intensity += (intT - intensity) * 0.1;
+    bCut = 150 + 520 * intensity + (exitOpen ? 80 : 0);
+    padF.frequency.setTargetAtTime(380 + 900 * intensity + (exitOpen ? 350 : 0), t, 0.4);
+    musicBus.gain.setTargetAtTime(MODE_LVL[mode] * (musicOn ? 0.5 : 0) * (0.8 + 0.2 * intensity), t, 0.5);
+    if (!musicOn || mode === 'dead' || mode === 'none') { stepT = 0; return; }
+    const sd = 60 / bpm / 2;
+    if (stepT < t + 0.02) stepT = t + 0.06;
+    for (let guard = 0; stepT < t + 0.3 && guard < 16; guard++) { schedStep(stepT, bar, step, sd); stepT += sd; if (++step >= 8) { step = 0; bar++; } }
+  }
+  function setMode(m) { if (m === mode) return; mode = m; if (ac) ambBus.gain.setTargetAtTime(m === 'pause' ? 0.3 : 0.9, now(), 0.2); }
   return {
-    init, S,
+    init, S, mode: setMode, duck: duckMusic,
+    setDepth(d) { depth = d; root = ROOTS[(d - 1) % ROOTS.length]; bpm = Math.min(76 + d * 2.5, 100); },
+    setIntensity(v) { intT = isFinite(v) ? clamp(v, 0, 1) : 0; },
+    setProgress(n, open) { notes = n; if (open !== exitOpen) { exitOpen = open; prog = open ? [5, 6, 0] : [0, 5, 3]; } },
     get ready() { return !!ac; },
-    get muted() { return muted; },
-    toggle() { muted = !muted; store.set('hush.mute', muted ? '1' : '0'); if (ac) master.gain.setTargetAtTime(muted ? 0 : 0.9, now(), 0.02); },
-    duck(on) { if (ac) drone.gain.setTargetAtTime(on ? 0.03 : 0.11, now(), 0.15); }
+    get musicOn() { return musicOn; },
+    get soundOn() { return soundOn; },
+    get rootMidi() { return root; },
+    toggleMusic() { musicOn = !musicOn; store.set('hush.music', musicOn ? '1' : '0'); },
+    toggleSound() { soundOn = !soundOn; store.set('hush.sound', soundOn ? '1' : '0'); if (ac) sfxBus.gain.setTargetAtTime(soundOn ? 1 : 0, now(), 0.02); },
+    toggleMuteAll() { if (musicOn || soundOn) { musicOn = soundOn = false; } else { musicOn = soundOn = true; } store.set('hush.music', musicOn ? '1' : '0'); store.set('hush.sound', soundOn ? '1' : '0'); if (ac) sfxBus.gain.setTargetAtTime(soundOn ? 1 : 0, now(), 0.02); }
   };
 })();
 const S = AU.S;
@@ -246,7 +357,7 @@ const G = {
   state: 'title', depth: 1, best: parseInt(store.get('hush.best') || '0', 10) || 0, notes: 0, stones: 3, time: 0, levelT: 0,
   waves: [], parts: [], listeners: [], notesL: [], pickups: [], exit: null, things: [], stone: null, p: { x: 0, y: 0, dist: null, dir: 0 },
   shake: 0, pingCD: 0, throwCD: 0, pingFlash: 0, introT: 0, hint: '', hintT: 0, hintStep: 0, deadT: 0, dieT: 0, descT: 0, blot: null, fdx: 0, fdy: 0,
-  beatT: -9, beatV: 0, hbT: 0, near: BIG, hm: 1, autoT: 1e9, btn: [], howFrom: 'title', titleT: 0, titleWave: null, dripT: 6,
+  beatT: -9, beatV: 0, hbT: 0, near: BIG, hm: 1, autoT: 1e9, btn: [], howFrom: 'title', titleT: 0, titleWave: null, dripT: 6, relayT: 9,
   logoI: null, logoD: null, cx: 0, cy: 0, newBest: false, started: false, got: [], tutorial: true, tut: null, prompt: '', promptHi: ''
 };
 const MOVES = [];
@@ -419,7 +530,7 @@ function buildLevel(depth, title) {
   const tc = i => ({ x: (i % TW) * 8 + 4, y: ((i / TW) | 0) * 8 + 4 });
   const openN = i => { let k = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (!tiles[i + dy * TW + dx]) k++; return k; };
   const pick = a => a[(Math.random() * a.length) | 0];
-  const mkL = (i, d) => { const p = tc(i); return { x: p.x, y: p.y, state: WANDER, path: null, pi: 0, ex: -1, ey: -1, wait: Math.random() * 2, timer: 0, lw: 0, litT: -9, clickT: Math.random(), anim: Math.random() * 9, ripT: -9, ripV: 0, rx: 0, ry: 0, face: 1, onHear: null, d, lungeT: 0, zone: null, maxW: 0, rush: Math.min(4.8 + 0.4 * d, 8.6) * 8, wand: (1.6 + 0.08 * d) * 8, srch: 3.2 * 8 }; };
+  const mkL = (i, d) => { const p = tc(i); return { x: p.x, y: p.y, state: WANDER, path: null, pi: 0, ex: -1, ey: -1, wait: Math.random() * 2, timer: 0, lw: 0, litT: -9, clickT: Math.random(), anim: Math.random() * 9, ripT: -9, ripV: 0, rx: 0, ry: 0, face: 1, onHear: null, d, lungeT: 0, alertT: -9, zone: null, maxW: 0, rush: Math.min(4.8 + 0.4 * d, 8.6) * 8, wand: (1.6 + 0.08 * d) * 8, srch: 3.2 * 8 }; };
   if (title) {
     G.p = { x: c * 8, y: c * 8, dist: null, face: 1, dir: 0, anim: 0, stepAcc: 0, pfT: 0, pingT: 0, throwT: 0, moving: false, creep: false };
     G.cx = c * 8; G.cy = c * 8;
@@ -548,7 +659,17 @@ function descend(dist, sx, sy, tx, ty) {
   }
   return path;
 }
-function onHear(L, w) { L.path = descend(w.dist, L.x >> 3, L.y >> 3, w.sx, w.sy); L.pi = 0; L.ex = w.x; L.ey = w.y; L.state = RUSH; L.wait = 0.15 + Math.random() * 0.2; }
+function audibility(L) {
+  let v, pan;
+  if (G.state === 'title') { const d = Math.hypot(L.x - G.p.x, L.y - G.p.y); v = Math.max(0, 1 - d / 260) * 0.5; pan = clamp((L.x - G.p.x) / 90, -1, 1); }
+  else { const d = G.p.dist ? G.p.dist[(L.y >> 3) * TW + (L.x >> 3)] : BIG; v = d < BIG ? Math.pow(Math.max(0, 1 - d / 230), 1.6) : 0; pan = clamp((L.x - G.p.x) / 70, -1, 1); }
+  return { v, pan };
+}
+function onHear(L, w) {
+  const was = L.state;
+  L.path = descend(w.dist, L.x >> 3, L.y >> 3, w.sx, w.sy); L.pi = 0; L.ex = w.x; L.ey = w.y; L.state = RUSH; L.wait = 0.15 + Math.random() * 0.2;
+  if (was !== RUSH && G.time > L.alertT) { L.alertT = G.time + 1.2; const a = audibility(L); if (a.v > 0.04) S.alert(a.pan, Math.min(1, a.v + 0.3)); }
+}
 function los(x0, y0, x1, y1) {
   const n = Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 3);
   for (let i = 1; i <= n; i++) { const t = i / n, x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t, a = (y - 2.5) >> 3, b = (y + 2.5) >> 3, c = (x - 2.5) >> 3, d = (x + 2.5) >> 3; if (tiles[a * TW + c] || tiles[b * TW + c] || tiles[a * TW + d] || tiles[b * TW + d]) return false; }
@@ -570,10 +691,8 @@ function follow(L, speed, dt) {
   return !(L.path && L.pi < L.path.length) && L.ex < 0;
 }
 function listenerClick(L) {
-  let v, pan;
-  if (G.state === 'title') { const d = Math.hypot(L.x - G.p.x, L.y - G.p.y); v = Math.max(0, 1 - d / 260) * 0.5; pan = clamp((L.x - G.p.x) / 90, -1, 1); }
-  else { const d = G.p.dist ? G.p.dist[(L.y >> 3) * TW + (L.x >> 3)] : BIG; v = d < BIG ? Math.pow(Math.max(0, 1 - d / 230), 1.6) : 0; pan = clamp((L.x - G.p.x) / 70, -1, 1); }
-  if (v > 0.02) S.click(pan, v * (L.state === RUSH ? 1 : 0.6));
+  const a = audibility(L), v = a.v;
+  if (v > 0.02) S.click(a.pan, v * (L.state === RUSH ? 1 : 0.6));
   L.ripT = G.time; L.rx = L.x; L.ry = L.y; L.ripV = Math.max(0.3, v) * (L.state === RUSH ? 1 : 0.7);
 }
 function updateListeners(dt, canCatch) {
@@ -600,12 +719,13 @@ function hint(t, s) { if (G.tut) return; G.hint = t; G.hintT = s; }
 function setBest(d) { if (d > G.best) { G.best = d; G.newBest = true; store.set('hush.best', String(d)); } }
 function startLevel(depth) {
   G.depth = depth; buildLevel(depth, false);
-  G.levelT = 0; G.introT = 2; G.pingCD = 0; G.throwCD = 0; G.autoT = (depth === 1 && !G.tut) ? 1.0 : 1e9; G.near = BIG; G.hbT = 0.5; G.hintStep = 0; G.hintT = 0; G.dripT = 7;
+  G.levelT = 0; G.introT = 2; G.pingCD = 0; G.throwCD = 0; G.autoT = (depth === 1 && !G.tut) ? 1.0 : 1e9; G.near = BIG; G.hbT = 0.5; G.hintStep = 0; G.hintT = 0; G.dripT = 7; G.relayT = 6 + Math.random() * 8;
+  AU.setDepth(depth); AU.setProgress(0, false); AU.setIntensity(0);
   if (depth === 2) hint('DEEPER IS BIGGER. DEEPER IS LOUDER.', 4);
   setBest(depth);
 }
-function startRun() { G.stones = 3; G.newBest = false; G.tutorial = G.best < 2; startLevel(1); G.state = 'play'; AU.duck(false); }
-function toTitle() { buildLevel(0, true); G.state = 'title'; G.titleT = 0.2; G.titleWave = null; G.hintT = 0; AU.duck(false); }
+function startRun() { G.stones = 3; G.newBest = false; G.tutorial = G.best < 2; startLevel(1); G.state = 'play'; }
+function toTitle() { buildLevel(0, true); G.state = 'title'; G.titleT = 0.2; G.titleWave = null; G.hintT = 0; AU.setIntensity(0); }
 function doPing() {
   if (G.state !== 'play' || G.pingCD > 0) return;
   const P = G.p; spawnWave(P.x, P.y - 5, 16, 16, 1, 1, 150, 'ping'); S.ping(); G.pingCD = PING_CD; G.pingFlash = 0.14; G.shake = Math.max(G.shake, 1.6); plop(P.x, P.y - 5, 6, 1.2, 4); P.pingT = 0.34;
@@ -635,7 +755,8 @@ function throwStone(tx, ty) {
 function rebuildThings() { G.things = G.listeners.concat(G.notesL, G.pickups, G.exit ? [G.exit] : []); }
 function openExit() {
   const e = G.exit; e.open = true; e.pulseT = 2.4; e.tickT = G.time; e.litT = G.time;
-  spawnWave(e.x, e.y, 18, 9, 0.9, 1, 110, 'exit'); S.chord(G.got.length === 3 ? G.got : [220, 277.18, 329.63]); S.open(); G.shake = Math.max(G.shake, 2.5);
+  spawnWave(e.x, e.y, 18, 9, 0.9, 1, 110, 'exit'); S.chord(G.got.length === 3 ? G.got : [220, 277.18, 329.63]); S.open(); S.unlock(); G.shake = Math.max(G.shake, 2.5);
+  AU.setProgress(3, true);
   hint('ALL THREE. THE WAY DOWN IS OPEN.', 5);
 }
 function caught(L) {
@@ -643,13 +764,14 @@ function caught(L) {
   const dx = P.x - L.x, dy = P.y - L.y, d = Math.hypot(dx, dy) || 1; G.fdx = dx / d; G.fdy = dy / d; aim.on = false; joy.on = false; S.gasp();
 }
 function splatter() {
-  const P = G.p; G.state = 'dead'; G.deadT = 0; G.shake = 9; G.blot = { x: P.x, y: P.y - 4, r: 2, tr: 15 + Math.random() * 6 }; S.death();
+  const P = G.p; G.state = 'dead'; G.deadT = 0; G.shake = 9; G.blot = { x: P.x, y: P.y - 4, r: 2, tr: 15 + Math.random() * 6 }; S.death(); S.sting(AU.rootMidi);
   for (let i = 0; i < 80; i++) { const a = Math.random() * 6.283, s = 40 + Math.random() * 230; G.parts.push({ x: P.x, y: P.y - 4, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.2 + Math.random() * 0.6, s: Math.random() < 0.22 ? 3 : Math.random() < 0.5 ? 2 : 1, v: 4, k: Math.random() < 0.25 ? 7 : 2 }); }
   setBest(G.depth);
 }
 function updateTitle(dt) {
   G.titleT -= dt;
   if (G.titleT <= 0) { G.titleT = 4.4; G.titleWave = spawnWave(G.cx, G.cy, 44, 0, 1, 1, 130, 'title'); if (G.started) S.ping(); G.shake = Math.max(G.shake, 1.2); }
+  G.relayT -= dt; if (G.relayT <= 0) { G.relayT = 9 + Math.random() * 14; S.relay(Math.random() * 1.6 - 0.8); }
   updateListeners(dt, false);
 }
 function updateDying(dt) { G.dieT += dt; updateListeners(dt, false); if (G.dieT >= 0.3) splatter(); }
@@ -701,23 +823,26 @@ function updatePlay(dt) {
   for (const n of G.notesL) {
     n.humT -= dt;
     if (n.humT <= 0) { n.humT = 3.1 + Math.random() * 0.9; spawnWave(n.x, n.y, 13, 2.2, 0.5, 0.55, 62, 'hum'); n.tickT = G.time; n.litT = G.time; const d = P.dist[(n.y >> 3) * TW + (n.x >> 3)]; S.hum(n.f, humVol(d), clamp((n.x - P.x) / 80, -1, 1)); if (G.depth === 1 && G.hintStep === 2 && G.hintT <= 0) { G.hintStep = 3; hint('FOLLOW THE ARROW. FIND THREE NOTES.', 5); } }
-    if (Math.hypot(n.x - P.x, n.y - P.y) < 7) { G.notesL.splice(G.notesL.indexOf(n), 1); G.notes++; G.got.push(n.f); rebuildThings(); S.collect(n.f); spawnWave(n.x, n.y, 3, 0, 0.8, 0, 50, 'get'); plop(n.x, n.y, 5, 1.2, 5); if (G.notes >= 3) openExit(); else if (G.depth === 1 && G.notes === 1) hint((3 - G.notes) + ' MORE.', 2.5); }
+    if (Math.hypot(n.x - P.x, n.y - P.y) < 7) { G.notesL.splice(G.notesL.indexOf(n), 1); G.notes++; G.got.push(n.f); rebuildThings(); S.collect(n.f); spawnWave(n.x, n.y, 3, 0, 0.8, 0, 50, 'get'); plop(n.x, n.y, 5, 1.2, 5); AU.setProgress(G.notes, false); if (G.notes >= 3) openExit(); else if (G.depth === 1 && G.notes === 1) hint((3 - G.notes) + ' MORE.', 2.5); }
   }
   for (let i = G.pickups.length - 1; i >= 0; i--) { const p = G.pickups[i]; if (Math.hypot(p.x - P.x, p.y - P.y) < 7) { G.pickups.splice(i, 1); G.stones = Math.min(9, G.stones + 1); rebuildThings(); S.pickup(); spawnWave(p.x, p.y, 2.5, 0, 0.7, 0, 50, 'get'); } }
   const e = G.exit;
   if (e.open) {
     e.pulseT -= dt;
     if (e.pulseT <= 0) { e.pulseT = 2.4; spawnWave(e.x, e.y, 12, 4, 0.6, 0.7, 62, 'exit'); e.tickT = G.time; e.litT = G.time; const d = P.dist[(e.y >> 3) * TW + (e.x >> 3)]; S.hum(98, humVol(d) * 1.3, clamp((e.x - P.x) / 80, -1, 1)); }
-    if (Math.hypot(e.x - P.x, e.y - P.y) < 8) { G.state = 'descend'; G.descT = 0; G.depth++; setBest(G.depth); S.descend(); return; }
+    if (Math.hypot(e.x - P.x, e.y - P.y) < 8) { G.state = 'descend'; G.descT = 0; G.depth++; setBest(G.depth); S.descend(); S.motif(AU.rootMidi); AU.setIntensity(0); return; }
   }
   updateListeners(dt, true); if (G.state !== 'play') return;
-  let near = BIG; for (const L of G.listeners) { const d = P.dist[(L.y >> 3) * TW + (L.x >> 3)]; if (d < near) near = d; }
+  let near = BIG, rush = false; for (const L of G.listeners) { const d = P.dist[(L.y >> 3) * TW + (L.x >> 3)]; if (d < near) near = d; if (L.state === RUSH) rush = true; }
   G.near = near;
+  /* the score tightens as Listeners close in or start to rush */
+  AU.setIntensity(Math.max(clamp(1 - (near - 30) / 150, 0, 1), rush ? 0.8 : 0));
   const t = clamp((near - 24) / 170, 0, 1); G.hbT -= dt;
   if (G.hbT <= 0) { G.hbT = 0.36 + 0.74 * t; const v = near < BIG ? 0.3 + 0.7 * (1 - t) : 0.1; S.beat(v); G.beatT = G.time; G.beatV = v; }
   if (G.depth === 1 && G.hintStep < 4 && G.stones > 0 && near < 100 && G.levelT > 12) { G.hintStep = 4; hint(isTouch ? 'DRAG THROW TO LURE THEM AWAY' : 'CLICK TO THROW A STONE', 5); }
   G.dripT -= dt;
   if (G.dripT <= 0) { G.dripT = 9 + Math.random() * 10; const x = camX + 20 + Math.random() * (vw - 40), y = camY + 30 + Math.random() * (vh - 80); if (x > 0 && y > 0 && x < WPX && y < WPX && !tiles[(y >> 3) * TW + (x >> 3)]) { spawnWave(x, y, 4, 0, 0.45, 0.5, 45, 'drip'); S.drip(Math.random() * 2 - 1); } }
+  G.relayT -= dt; if (G.relayT <= 0) { G.relayT = 8 + Math.random() * 12; S.relay(Math.random() * 1.6 - 0.8); }
   if (G.tut) updateTutorial(dt, moved);
   if (G.hintT > 0) G.hintT -= dt;
 }
@@ -726,14 +851,16 @@ function updateCamera() {
   else { const sh = G.shake; camX = Math.round(G.p.x - vw / 2 + (sh > 0.2 ? (Math.random() - 0.5) * sh * 1.6 : 0)); camY = Math.round(G.p.y - vh * (vh > vw ? 0.44 : 0.5) + (sh > 0.2 ? (Math.random() - 0.5) * sh * 1.6 : 0)); }
 }
 function update(dt) {
-  if (G.state === 'pause' || G.state === 'howto') return;
+  const st = G.state;
+  AU.mode(st === 'title' || st === 'howto' ? 'title' : st === 'pause' ? 'pause' : st === 'dead' ? 'dead' : 'play');
+  if (st === 'pause' || st === 'howto') return;
   updateCamera();
   G.time += dt;
-  if (G.state === 'title') updateTitle(dt);
-  else if (G.state === 'play') updatePlay(dt);
-  else if (G.state === 'dying') updateDying(dt);
-  else if (G.state === 'dead') updateDead(dt);
-  else if (G.state === 'descend') { G.descT += dt; if (G.descT > 1.1) { startLevel(G.depth); G.state = 'play'; } }
+  if (st === 'title') updateTitle(dt);
+  else if (st === 'play') updatePlay(dt);
+  else if (st === 'dying') updateDying(dt);
+  else if (st === 'dead') updateDead(dt);
+  else if (st === 'descend') { G.descT += dt; if (G.descT > 1.1) { startLevel(G.depth); G.state = 'play'; } }
   updateWaves(dt); updateParts(dt);
   G.shake = Math.max(0, G.shake - dt * 24);
 }
@@ -895,7 +1022,7 @@ function drawEdgeInk(s) {
   for (let y = 0; y < vh; y++) { const dy = Math.min(y, vh - 1 - y), mid = dy >= dep; for (let x = 0; x < vw; x++) { const dx = Math.min(x, vw - 1 - x); if (mid && dx >= dep) { if (x >= dep && x < vw - dep) x = vw - dep - 1; continue; } const d = Math.min(dx, dy), i = y * vw + x; if ((1 - d / dep) * 300 > edgeN[i]) out32[i] = col; } }
 }
 function addBtn(id, label, cx, cy) { const w = textW(label, 1) + 14, h = 15; G.btn.push({ id, label, x: Math.round(cx - w / 2), y: Math.round(cy - h / 2), w, h }); }
-function drawBtns() { for (const b of G.btn) { frect(b.x - 3, b.y - 3, b.w + 6, b.h + 6, C_BG2); box(b.x, b.y, b.w, b.h, C_TEAL); drawText(b.label, b.x + 7, b.y + 4, 1, C_CYAN); } }
+function drawBtns() { for (const b of G.btn) { const on = (b.id === 'music' || b.id === 'sound') && b.label.slice(-2) === 'ON'; frect(b.x - 3, b.y - 3, b.w + 6, b.h + 6, C_BG2); box(b.x, b.y, b.w, b.h, on ? C_AMBER : C_TEAL); drawText(b.label, b.x + 7, b.y + 4, 1, on ? C_AMBER : C_CYAN); } }
 function hitBtn(x, y) { for (const b of G.btn) if (x >= b.x - 6 && x <= b.x + b.w + 6 && y >= b.y - 5 && y <= b.y + b.h + 5) return b; return null; }
 function drawHUD() {
   frect(2, 2, 80, 33, C_BG2); box(2, 2, 80, 33, C_TEAL);
@@ -941,14 +1068,14 @@ function drawHi(hi) {
   else if (hi === 'joy' && isTouch) dottedRing(UI.joy.x, UI.joy.y, UI.joy.r + r, C_AMBER, Math.round(UI.joy.r * 1.6 + r), p * 20);
 }
 function drawControls() {
-  const rows = isTouch ? [['MOVE', 'LEFT STICK'], ['PING', 'PING BUTTON'], ['THROW', 'DRAG THROW BUTTON'], ['CREEP', 'EASE THE STICK'], ['PAUSE', 'TOP RIGHT']] : [['MOVE', 'WASD / ARROWS'], ['PING', 'SPACE'], ['THROW', 'CLICK'], ['CREEP', 'HOLD SHIFT'], ['PAUSE', 'P']];
+  const rows = isTouch ? [['MOVE', 'LEFT STICK'], ['PING', 'PING BUTTON'], ['THROW', 'DRAG THROW BUTTON'], ['CREEP', 'EASE THE STICK'], ['PAUSE', 'TOP RIGHT'], ['MUTE', 'PAUSE MENU']] : [['MOVE', 'WASD / ARROWS'], ['PING', 'SPACE'], ['THROW', 'CLICK'], ['CREEP', 'HOLD SHIFT'], ['PAUSE', 'P'], ['MUTE ALL', 'M']];
   const rules = ['SOUND DRAWS THE CAVE.', 'LISTENERS HUNT SOUND.', 'FIND 3 NOTES, THEN THE EXIT.'];
-  const portrait = vh > vw; let y = portrait ? 36 : 26;
-  textC('CONTROLS', vw / 2, portrait ? 14 : 8, portrait ? 2 : 1, C_AMBER);
+  const portrait = vh > vw; let y = portrait ? 34 : 24;
+  textC('CONTROLS', vw / 2, portrait ? 12 : 6, portrait ? 2 : 1, C_AMBER);
   const x0 = portrait ? 14 : Math.round(vw * 0.16);
-  for (const r of rows) { drawText(r[0], x0, y, 1, C_TEAL); drawText(r[1], x0 + 44, y, 1, C_CYAN); y += 13; }
-  y += 9; for (const s of rules) { textC(s, vw / 2, y, 1, C_CYAN); y += 11; }
-  textC('TAP TO CONTINUE', vw / 2, vh - 18, 1, C_AMBER);
+  for (const r of rows) { drawText(r[0], x0, y, 1, C_TEAL); drawText(r[1], x0 + 44, y, 1, C_CYAN); y += 12; }
+  y += 7; for (const s of rules) { textC(s, vw / 2, y, 1, C_CYAN); y += 11; }
+  textC('TAP TO CONTINUE', vw / 2, vh - 16, 1, C_AMBER);
 }
 function render(dt) {
   out32.set(paperBuf);
@@ -974,6 +1101,7 @@ function render(dt) {
   if (st === 'title') {
     const y = Math.round(vh * 0.56);
     addBtn('begin', 'BEGIN', vw / 2, y); addBtn('how', 'CONTROLS', vw / 2, y + 22);
+    addBtn('music', 'MUSIC: ' + (AU.musicOn ? 'ON' : 'OFF'), vw / 2 - 37, y + 44); addBtn('sound', 'SOUND: ' + (AU.soundOn ? 'ON' : 'OFF'), vw / 2 + 37, y + 44);
     if (G.best > 0) plateText('BEST DEPTH ' + G.best, vw / 2, vh - 27, 1, 3, C_AMBER);
     plateText('SOUND ON, IF YOU DARE', vw / 2, vh - 14, 1, 3, C_TEAL);
     drawBtns();
@@ -985,8 +1113,8 @@ function render(dt) {
     if (st === 'descend') plateText('DEPTH ' + G.depth, vw / 2, vh * 0.4, 2, 3, C_AMBER);
   } else if (st === 'pause') {
     plateText('PAUSED', vw / 2, vh * 0.2, 2, 4, C_AMBER);
-    const y = Math.round(vh * 0.42), gap = 20;
-    addBtn('resume', 'RESUME', vw / 2, y); addBtn('how', 'CONTROLS', vw / 2, y + gap); addBtn('sound', 'SOUND: ' + (AU.muted ? 'OFF' : 'ON'), vw / 2, y + gap * 2); addBtn('quit', 'QUIT', vw / 2, y + gap * 3);
+    const gap = 19, y = Math.min(Math.round(vh * 0.42), vh - 5 * gap - 14);
+    addBtn('resume', 'RESUME', vw / 2, y); addBtn('how', 'CONTROLS', vw / 2, y + gap); addBtn('music', 'MUSIC: ' + (AU.musicOn ? 'ON' : 'OFF'), vw / 2, y + gap * 2); addBtn('sound', 'SOUND: ' + (AU.soundOn ? 'ON' : 'OFF'), vw / 2, y + gap * 3); addBtn('quit', 'QUIT', vw / 2, y + gap * 4);
     drawBtns();
   } else if (st === 'dead') {
     if (G.deadT > 1.3) {
@@ -1002,17 +1130,20 @@ function render(dt) {
 
 /* ================= input ================= */
 const pointers = {};
+let hoverBtn = null;
 function evtXY(e) { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) / cssScale, y: (e.clientY - r.top) / cssScale }; }
 /* Chrome only grants user activation for touch on touchend/pointerup, so audio is unlocked there (mouse and keys activate on down) */
 function unlock() { AU.init(); if (AU.ready) G.started = true; }
 function btnAction(id) {
   S.ui();
-  if (id === 'begin' || id === 'again') startRun();
+  if (id === 'begin') { S.confirm(); startRun(); }
+  else if (id === 'again') startRun();
   else if (id === 'how') { G.howFrom = G.state === 'pause' ? 'pause' : 'title'; G.state = 'howto'; }
   else if (id === 'tap') { G.state = G.howFrom === 'pause' ? 'pause' : 'title'; }
   else if (id === 'title') toTitle();
-  else if (id === 'resume') { G.state = 'play'; AU.duck(false); }
-  else if (id === 'sound') AU.toggle();
+  else if (id === 'resume') { G.state = 'play'; }
+  else if (id === 'music') AU.toggleMusic();
+  else if (id === 'sound') AU.toggleSound();
   else if (id === 'quit') toTitle();
 }
 function setJoy(x, y) {
@@ -1027,7 +1158,7 @@ function onDown(e) {
   if (!mouse) isTouch = true;
   const st = G.state;
   if (st === 'play') {
-    if (Math.hypot(x - UI.pause.x, y - UI.pause.y) < 15) { G.state = 'pause'; AU.duck(true); S.ui(); return; }
+    if (Math.hypot(x - UI.pause.x, y - UI.pause.y) < 15) { G.state = 'pause'; S.ui(); return; }
     if (Math.hypot(x - UI.ping.x, y - UI.ping.y) <= UI.ping.r + 4) { doPing(); return; }
     if (Math.hypot(x - UI.thr.x, y - UI.thr.y) <= UI.thr.r + 5) { pointers[e.pointerId] = { kind: 'aim', bx: UI.thr.x, by: UI.thr.y }; aim.on = true; aim.dx = aim.dy = 0; return; }
     if (mouse) { throwStone(camX + x, camY + y); return; }
@@ -1035,7 +1166,9 @@ function onDown(e) {
   } else if (st === 'title' || st === 'pause' || (st === 'dead' && G.deadT > 1.3)) { const b = hitBtn(x, y); if (b) btnAction(b.id); }
   else if (st === 'howto') btnAction('tap');
 }
-function onMove(e) { const p = pointers[e.pointerId]; if (!p) return; const { x, y } = evtXY(e); if (p.kind === 'joy') setJoy(x, y); else { aim.dx = x - p.bx; aim.dy = y - p.by; } }
+function onMove(e) {
+  const p = pointers[e.pointerId]; if (!p) return; const { x, y } = evtXY(e); if (p.kind === 'joy') setJoy(x, y); else { aim.dx = x - p.bx; aim.dy = y - p.by; }
+}
 function onUp(e, cancel) {
   const p = pointers[e.pointerId]; if (!p) return; delete pointers[e.pointerId];
   if (p.kind === 'joy') { if (joy.id === e.pointerId) { joy.on = false; joy.vx = joy.vy = 0; } }
@@ -1045,6 +1178,7 @@ cv.addEventListener('pointerdown', onDown);
 cv.addEventListener('pointermove', onMove);
 cv.addEventListener('pointerup', e => { unlock(); onUp(e, false); });
 cv.addEventListener('pointercancel', e => onUp(e, true));
+document.addEventListener('mousemove', e => { if (e.pointerType && e.pointerType !== 'mouse') return; const { x, y } = evtXY(e), st = G.state, b = st === 'title' || st === 'pause' || (st === 'dead' && G.deadT > 1.3) ? hitBtn(x, y) : null; if (b && b !== hoverBtn) S.hover(); hoverBtn = b; });
 document.addEventListener('touchend', unlock, { passive: true });
 document.addEventListener('click', unlock);
 const stop = e => e.preventDefault();
@@ -1059,16 +1193,16 @@ window.addEventListener('keydown', e => {
   if (e.repeat) return;
   K[k] = true; unlock();
   const st = G.state, ok = k === 'Space' || k === 'Enter';
-  if (st === 'play') { if (k === 'Space') doPing(); else if (k === 'KeyP' || k === 'Escape') { G.state = 'pause'; AU.duck(true); S.ui(); } }
+  if (st === 'play') { if (k === 'Space') doPing(); else if (k === 'KeyP' || k === 'Escape') { G.state = 'pause'; S.ui(); } }
   else if (st === 'title') { if (ok) btnAction('begin'); else if (k === 'KeyH') btnAction('how'); }
   else if (st === 'howto') { if (ok) btnAction('tap'); }
-  else if (st === 'pause') { if (k === 'KeyP' || k === 'Escape' || ok) btnAction('resume'); else if (k === 'KeyM') btnAction('sound'); else if (k === 'KeyQ') btnAction('quit'); else if (k === 'KeyH') btnAction('how'); }
+  else if (st === 'pause') { if (k === 'KeyP' || k === 'Escape' || ok) btnAction('resume'); else if (k === 'KeyQ') btnAction('quit'); else if (k === 'KeyH') btnAction('how'); }
   else if (st === 'dead') { if (ok && G.deadT > 1.3) btnAction('again'); else if (k === 'Escape' && G.deadT > 1.3) btnAction('title'); }
-  if (k === 'KeyM' && st !== 'pause') AU.toggle();
+  if (k === 'KeyM') AU.toggleMuteAll();
 });
 window.addEventListener('keyup', e => { K[e.code] = false; });
-window.addEventListener('blur', () => { for (const k in K) K[k] = false; joy.on = false; aim.on = false; for (const k in pointers) delete pointers[k]; if (G.state === 'play') { G.state = 'pause'; AU.duck(true); } });
-document.addEventListener('visibilitychange', () => { if (document.hidden && G.state === 'play') { G.state = 'pause'; AU.duck(true); } });
+window.addEventListener('blur', () => { for (const k in K) K[k] = false; joy.on = false; aim.on = false; for (const k in pointers) delete pointers[k]; if (G.state === 'play') { G.state = 'pause'; } });
+document.addEventListener('visibilitychange', () => { if (document.hidden && G.state === 'play') { G.state = 'pause'; } });
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 120));
 
